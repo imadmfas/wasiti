@@ -20,6 +20,7 @@ import { VSlider } from '../components/vslider';
 import { cssColor, paletteColor } from '../palette';
 import { BrushPanel, brushName } from '../panels/brush-panel';
 import { ColorPanel } from '../panels/color-panel';
+import { LayersPanel } from '../panels/layers-panel';
 import { SettingsPanel } from '../panels/settings-panel';
 
 /** Default document size; canvas presets arrive with the gallery. */
@@ -51,11 +52,12 @@ export function CanvasScreen(): JSX.Element {
   const fitRef = useRef<() => void>(() => {});
   const strokeActiveRef = useRef(false);
   const uiHiddenRef = useRef(false);
-  const historyRef = useRef<PainterState>({ canUndo: false, canRedo: false });
+  const stateRef = useRef<PainterState | null>(null);
 
   const [rendererKind, setRendererKind] = useState<'webgl2' | 'canvas2d'>('webgl2');
   const [viewStatus, setViewStatus] = useState({ zoom: 100, angle: 0 });
-  const [history, setHistory] = useState<PainterState>({ canUndo: false, canRedo: false });
+  const [painterState, setPainterState] = useState<PainterState | null>(null);
+  const [showLayers, setShowLayers] = useState(false);
   const [uiHidden, setUiHidden] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -82,7 +84,7 @@ export function CanvasScreen(): JSX.Element {
 
   const undo = (): void => {
     if (strokeActiveRef.current) return;
-    if (!historyRef.current.canUndo) showToast('toast.undoLimit');
+    if (!stateRef.current?.canUndo) showToast('toast.undoLimit');
     painterRef.current?.undo();
   };
   const redo = (): void => {
@@ -99,23 +101,26 @@ export function CanvasScreen(): JSX.Element {
       { docWidth: DOC_SIZE, docHeight: DOC_SIZE, tileSize: TILE_SIZE, assets: brushAssets() },
       forced,
     );
-    const painter = new Painter(
-      renderer,
-      TILE_SIZE,
-      createDeflateCodec(),
-      (state) => {
-        historyRef.current = state;
-        setHistory((prev) => (prev.canUndo === state.canUndo && prev.canRedo === state.canRedo ? prev : state));
+    const painter = new Painter(renderer, {
+      tileSize: TILE_SIZE,
+      codec: createDeflateCodec(),
+      deviceMemoryGb: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+      firstLayerName: t('layers.defaultName', { n: 1 }),
+      onState: (state) => {
+        stateRef.current = state;
+        setPainterState(state);
       },
-      () => {
+      onRepaint: () => {
         dirtyRef.current = true;
       },
-    );
+    });
+    stateRef.current = painter.state;
+    setPainterState(painter.state);
     painterRef.current = painter;
     setRendererKind(renderer.kind);
     if (renderer.kind === 'canvas2d') showToast('toast.limitedRenderer');
     // The GPU surface can be taken away at any time; repaint it from the CPU copy.
-    renderer.onContextRestored(() => painter.restoreSurface());
+    renderer.onContextRestored(() => painter.restoreSurfaces());
 
     const publishView = (): void => {
       const v = viewRef.current;
@@ -157,19 +162,30 @@ export function CanvasScreen(): JSX.Element {
     resize();
 
     let stroke: BrushStroke | null = null;
+    let strokeSurface = '';
     const input = new CanvasInput(
       host,
       {
         getView: () => viewRef.current,
         setView,
         strokeStart: (sample) => {
-          if (painter.blocked) return;
+          const target = painter.strokeTarget();
+          if (!target.ok) {
+            if (target.reason === 'locked') showToast('toast.layerLocked');
+            else if (target.reason === 'hidden') showToast('toast.layerHidden');
+            else if (target.reason === 'group') showToast('toast.groupSelected');
+            return;
+          }
           const cfg = settings.value;
+          strokeSurface = target.surface;
           stroke = new BrushStroke(
             renderer,
             painter.grid,
             viewRef.current,
             {
+              surface: target.surface,
+              alphaLock: target.alphaLock,
+              onMask: target.onMask,
               brush: findBrush(cfg.brushId),
               tool: cfg.tool,
               size: cfg.brushSize,
@@ -179,7 +195,7 @@ export function CanvasScreen(): JSX.Element {
               prediction: cfg.prediction,
               stabilizer: cfg.stabilizer,
             },
-            painter.sampleCanvas,
+            painter.sampler(target.surface),
             sample,
           );
           strokeActiveRef.current = true;
@@ -190,7 +206,7 @@ export function CanvasScreen(): JSX.Element {
           dirtyRef.current = true;
         },
         strokeEnd: () => {
-          if (stroke) painter.commitStroke(stroke.end());
+          if (stroke) painter.commitStroke(strokeSurface, stroke.end());
           stroke = null;
           strokeActiveRef.current = false;
           dirtyRef.current = true;
@@ -219,7 +235,8 @@ export function CanvasScreen(): JSX.Element {
     const frame = (): void => {
       if (dirtyRef.current) {
         dirtyRef.current = false;
-        renderer.render(viewRef.current, BACKGROUND[settings.value.theme]);
+        const { ops, revision } = painter.frame;
+        renderer.render(viewRef.current, BACKGROUND[settings.value.theme], ops, revision);
       }
       raf = requestAnimationFrame(frame);
     };
@@ -283,8 +300,10 @@ export function CanvasScreen(): JSX.Element {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const clearCanvas = (): void => {
-    painterRef.current?.clear();
+  const clearLayer = (): void => {
+    const painter = painterRef.current;
+    const doc = stateRef.current?.doc;
+    if (painter && doc) painter.clear(doc.activeId);
     setPanel(null);
   };
 
@@ -302,8 +321,8 @@ export function CanvasScreen(): JSX.Element {
       {!uiHidden && (
         <>
           <nav class="topbar" aria-label={t('app.name')}>
-            {barButton('undo', 'bar.undo', undo, !history.canUndo)}
-            {barButton('redo', 'bar.redo', redo, !history.canRedo)}
+            {barButton('undo', 'bar.undo', undo, !painterState?.canUndo)}
+            {barButton('redo', 'bar.redo', redo, !painterState?.canRedo)}
             <span class="bar-sep" />
             <span
               class="view-status ltr"
@@ -364,11 +383,30 @@ export function CanvasScreen(): JSX.Element {
               <span>{brushName(s.brushId)}</span>
               <Icon name="chevron" />
             </button>
+            <button
+              class="icon-btn"
+              aria-label={t('tool.layers')}
+              title={t('tool.layers')}
+              aria-pressed={showLayers}
+              onClick={() => setShowLayers(!showLayers)}
+            >
+              <Icon name="layers" />
+            </button>
             <button class="color-btn" aria-label={t('tool.color')} title={t('tool.color')} onClick={() => setPanel('color')}>
               <i style={{ background: cssColor(paletteColor(s.colorIndex)) }} />
             </button>
           </nav>
         </>
+      )}
+
+      {showLayers && !uiHidden && painterState && painterRef.current && (
+        <LayersPanel
+          state={painterState}
+          painter={painterRef.current}
+          side={s.leftHanded ? 'left' : 'right'}
+          onClose={() => setShowLayers(false)}
+          onToast={showToast}
+        />
       )}
 
       {uiHidden && (
@@ -415,7 +453,7 @@ export function CanvasScreen(): JSX.Element {
           confirmLabel={t('clear.confirm')}
           cancelLabel={t('common.cancel')}
           danger
-          onConfirm={clearCanvas}
+          onConfirm={clearLayer}
           onCancel={() => setPanel(null)}
         />
       )}

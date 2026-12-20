@@ -39,7 +39,7 @@ class Doc {
     const before = this.store.get(index);
     const after = value === null ? null : tile(value);
     this.store.set(index, after);
-    this.history.push({ changes: [{ index, before, after }] });
+    this.history.push({ changes: [{ surface: 'layer', index, before, after }] });
   }
   undo(): boolean {
     const entry = this.history.undo();
@@ -99,10 +99,17 @@ describe('History', () => {
     expect(doc.value(0)).toBe(22);
   });
 
-  it('ignores empty entries', () => {
-    const history = new History(10);
+  it('ignores entries that change neither pixels nor structure', () => {
+    const history = new History<string>(10);
     history.push({ changes: [] });
     expect(history.canUndo).toBe(false);
+  });
+
+  it('records structure-only entries with their snapshots', () => {
+    const history = new History<string>(10);
+    history.push({ changes: [], docBefore: 'one layer', docAfter: 'two layers' });
+    expect(history.undo()).toMatchObject({ docBefore: 'one layer', docAfter: 'two layers' });
+    expect(history.redo()?.docAfter).toBe('two layers');
   });
 
   it('shares unchanged tiles between entries instead of copying them', () => {

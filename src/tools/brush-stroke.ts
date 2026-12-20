@@ -15,6 +15,12 @@ import type { RawSample } from '../input/canvas-input';
 import type { Renderer } from '../render/renderer';
 
 export interface StrokeSettings {
+  /** Surface the stroke lands on. */
+  surface: string;
+  /** Keep the layer's existing transparency. */
+  alphaLock: boolean;
+  /** The surface is a layer mask: the brush hides, the eraser reveals, colour is irrelevant. */
+  onMask: boolean;
   brush: BrushDef;
   tool: ToolMode;
   /** Brush diameter chosen by the user, document pixels. */
@@ -66,11 +72,14 @@ export class BrushStroke {
     this.stabilizer = new Stabilizer(clamp(settings.stabilizer + brush.stabilizer, 0, 1));
     this.spacer = new StampSpacer((s) => dabSpacing(s, brush, settings.size));
     this.random = createRandom((Math.round(first.x * 31 + first.y * 17) ^ 0x9e3779b9) >>> 0);
-    const wet = settings.tool !== 'erase' && (brush.wetPickup > 0 || brush.wetLoad < 1);
-    this.reservoir = wet ? new PaintReservoir(settings.color, brush.wetPickup, brush.wetLoad) : null;
-    this.paint = { r: settings.color[0], g: settings.color[1], b: settings.color[2], amount: wet ? 0 : 1 };
+    const color: Rgb = settings.onMask ? [1, 1, 1] : settings.color;
+    const wet = settings.tool !== 'erase' && !settings.onMask && (brush.wetPickup > 0 || brush.wetLoad < 1);
+    this.reservoir = wet ? new PaintReservoir(color, brush.wetPickup, brush.wetLoad) : null;
+    this.paint = { r: color[0], g: color[1], b: color[2], amount: wet ? 0 : 1 };
     renderer.beginStroke({
+      target: settings.surface,
       mode: settings.tool === 'erase' ? 'erase' : 'paint',
+      alphaLock: settings.alphaLock,
       opacity: settings.opacity,
       shape: brush.shape,
       hardness: brush.hardness,

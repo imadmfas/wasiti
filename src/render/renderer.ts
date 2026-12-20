@@ -1,13 +1,18 @@
 import type { BrushAssets } from '../core/brush/shapes';
 import type { GrainId, ShapeId, Stamp } from '../core/brush/types';
+import type { CompositeOp } from '../core/document/composite';
 import type { ViewTransform } from '../core/view/viewport';
 
 export type { Rgb } from '../core/brush/types';
 import type { Rgb } from '../core/brush/types';
 
 export interface StrokeStyle {
-  /** `erase` removes paint where the stroke lands instead of adding it. */
+  /** Surface the stroke is merged into: a layer or a layer mask. */
+  target: string;
+  /** `erase` removes from the target where the stroke lands instead of adding to it. */
   mode: 'paint' | 'erase';
+  /** Keep the target's existing transparency (alpha lock); ignored when erasing. */
+  alphaLock: boolean;
   /** Opacity cap for the whole stroke, 0..1. */
   opacity: number;
   shape: ShapeId;
@@ -27,9 +32,15 @@ export interface RendererInit {
 }
 
 /**
- * Drawing backend. A stroke accumulates in its own buffer so overlapping dabs
- * build up flow but the stroke as a whole never exceeds its opacity; the
- * buffer is merged into the layer on commit or dropped on cancel.
+ * Drawing backend.
+ *
+ * Pixels live in named surfaces: one per layer, one per layer mask. A mask
+ * surface stores how much of the layer is hidden in its alpha channel, so an
+ * empty mask hides nothing.
+ *
+ * A stroke accumulates in its own buffer so overlapping dabs build up flow
+ * but the stroke as a whole never exceeds its opacity; the buffer is merged
+ * into its target surface on commit or dropped on cancel.
  */
 export interface Renderer {
   readonly kind: 'webgl2' | 'canvas2d';
@@ -43,32 +54,42 @@ export interface Renderer {
   /** Resizes the on-screen surface; sizes are CSS pixels. */
   resize(cssWidth: number, cssHeight: number, dpr: number): void;
 
+  /** Creates an empty (fully transparent) surface. No-op when it exists. */
+  createSurface(id: string): void;
+  deleteSurface(id: string): void;
+  hasSurface(id: string): boolean;
+  clearSurface(id: string): void;
+
   beginStroke(style: StrokeStyle): void;
   /** Appends permanent dabs to the current stroke. */
   addStamps(stamps: readonly Stamp[]): void;
   /** Replaces the temporary dabs drawn ahead of the committed stroke. */
   setPreviewStamps(stamps: readonly Stamp[]): void;
-  /** Merges the stroke into the layer. */
+  /** Merges the stroke into its target surface. */
   commitStroke(): void;
-  /** Discards the stroke without touching the layer. */
+  /** Discards the stroke without touching its target. */
   cancelStroke(): void;
 
-  /** Erases the whole layer. */
-  clearDocument(): void;
-
   /**
-   * Reads the layer's pixels for the given tiles as they are at the moment
+   * Reads a surface's pixels for the given tiles as they are at the moment
    * of the call. Resolves later without blocking drawing; results of
    * successive calls resolve in call order.
    */
-  readTiles(indices: readonly number[]): Promise<Map<number, Uint8Array>>;
-  /** Overwrites one tile of the layer; null clears it. */
-  writeTile(index: number, pixels: Uint8Array | null): void;
+  readTiles(surface: string, indices: readonly number[]): Promise<Map<number, Uint8Array>>;
+  /** Overwrites one tile of a surface; null clears it. */
+  writeTile(surface: string, index: number, pixels: Uint8Array | null): void;
 
-  /** Draws the frame. `background` is the colour around the paper. */
-  render(view: ViewTransform, background: Rgb): void;
+  /** Composites `ops` over nothing and stores the result in the surface `into`. */
+  flatten(ops: readonly CompositeOp[], into: string): void;
 
-  /** Registers a callback fired after the backend lost and rebuilt its surface; the layer is empty again. */
+  /**
+   * Draws the frame. `ops` is the document's compositing plan and `revision`
+   * changes whenever that plan does; the backend may reuse earlier work while
+   * neither the revision nor any surface has changed.
+   */
+  render(view: ViewTransform, background: Rgb, ops: readonly CompositeOp[], revision: number): void;
+
+  /** Registers a callback fired after the backend lost and rebuilt its surface; all surfaces are gone. */
   onContextRestored(cb: () => void): void;
 
   dispose(): void;

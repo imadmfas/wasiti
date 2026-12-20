@@ -94,23 +94,105 @@ void main() {
   gl_Position = vec4(screen.x / u_viewSize.x * 2.0 - 1.0, 1.0 - screen.y / u_viewSize.y * 2.0, 0.0, 1.0);
 }`;
 
-/** Paper + layer + live stroke (committed part and preview), composited for the screen. */
+/** Shows the composited document on white paper. */
 export const VIEW_FS = `#version 300 es
 precision highp float;
 in vec2 v_uv;
+uniform sampler2D u_image;
+out vec4 o_color;
+void main() {
+  vec4 image = texture(u_image, v_uv);
+  o_color = vec4(image.rgb + vec3(1.0 - image.a), 1.0);
+}`;
+
+/**
+ * Draws one layer over the backdrop accumulated so far and writes the new
+ * backdrop. Handles the live stroke (on the layer or on its mask), the layer
+ * mask, clipping to another layer, opacity and the blend mode. All colours
+ * are premultiplied; blending follows the W3C compositing formulas.
+ */
+export const LAYER_FS = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_backdrop;
 uniform sampler2D u_layer;
+uniform sampler2D u_mask;      // alpha = hidden amount
+uniform sampler2D u_clip;
+uniform sampler2D u_clipMask;
 uniform sampler2D u_stroke;
 uniform sampler2D u_preview;
 uniform float u_opacity;
-uniform int u_strokeMode;    // 0 = none, 1 = paint, 2 = erase
+uniform int u_blend;
+uniform bool u_hasMask;
+uniform bool u_hasClip;
+uniform bool u_hasClipMask;
+uniform int u_strokeTarget;    // 0 = none, 1 = this layer, 2 = this layer's mask
+uniform int u_strokeMode;      // 1 = paint, 2 = erase
+uniform bool u_alphaLock;
+uniform float u_strokeOpacity;
 out vec4 o_color;
+
+float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipColor(vec3 c) {
+  float l = lum(c);
+  float lo = min(c.r, min(c.g, c.b));
+  float hi = max(c.r, max(c.g, c.b));
+  if (lo < 0.0) c = l + (c - l) * l / max(l - lo, 1e-5);
+  if (hi > 1.0) c = l + (c - l) * (1.0 - l) / max(hi - l, 1e-5);
+  return c;
+}
+vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lum(c))); }
+vec3 hardLight(vec3 b, vec3 s) {
+  return mix(1.0 - (1.0 - b) * (2.0 - 2.0 * s), b * 2.0 * s, step(s, vec3(0.5)));
+}
+vec3 softLight(vec3 b, vec3 s) {
+  vec3 d = mix(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, vec3(0.25)));
+  return mix(b + (2.0 * s - 1.0) * (d - b), b - (1.0 - 2.0 * s) * b * (1.0 - b), step(s, vec3(0.5)));
+}
+vec3 blend(vec3 b, vec3 s) {
+  if (u_blend == 1) return b * s;                  // multiply
+  if (u_blend == 2) return b + s - b * s;          // screen
+  if (u_blend == 3) return hardLight(s, b);        // overlay
+  if (u_blend == 4) return softLight(b, s);        // soft light
+  if (u_blend == 5) return min(b + s, vec3(1.0));  // add
+  if (u_blend == 6) return min(b, s);              // darken
+  if (u_blend == 7) return max(b, s);              // lighten
+  if (u_blend == 8) return setLum(s, lum(b));      // color
+  if (u_blend == 9) return setLum(b, lum(s));      // luminosity
+  return s;                                        // normal
+}
+
 void main() {
-  vec4 layer = texture(u_layer, v_uv);
-  if (u_strokeMode != 0) {
+  vec4 src = texture(u_layer, v_uv);
+  vec4 stroke = vec4(0.0);
+  if (u_strokeTarget != 0) {
     vec4 s = texture(u_stroke, v_uv);
     vec4 p = texture(u_preview, v_uv);
-    vec4 stroke = (s + p * (1.0 - s.a)) * u_opacity;
-    layer = u_strokeMode == 2 ? layer * (1.0 - stroke.a) : stroke + layer * (1.0 - stroke.a);
+    stroke = (s + p * (1.0 - s.a)) * u_strokeOpacity;
   }
-  o_color = vec4(layer.rgb + vec3(1.0 - layer.a), 1.0);
+  if (u_strokeTarget == 1) {
+    if (u_strokeMode == 2) src *= 1.0 - stroke.a;
+    else if (u_alphaLock) src = vec4(stroke.rgb * src.a + src.rgb * (1.0 - stroke.a), src.a);
+    else src = stroke + src * (1.0 - stroke.a);
+  }
+  float visible = u_opacity;
+  if (u_hasMask) {
+    float hidden = texture(u_mask, v_uv).a;
+    if (u_strokeTarget == 2) {
+      hidden = u_strokeMode == 2 ? hidden * (1.0 - stroke.a) : stroke.a + hidden * (1.0 - stroke.a);
+    }
+    visible *= 1.0 - hidden;
+  }
+  if (u_hasClip) {
+    float c = texture(u_clip, v_uv).a;
+    if (u_hasClipMask) c *= 1.0 - texture(u_clipMask, v_uv).a;
+    visible *= c;
+  }
+  src *= visible;
+
+  vec4 back = texture(u_backdrop, v_uv);
+  vec3 cs = src.a > 0.0 ? src.rgb / src.a : vec3(0.0);
+  vec3 cb = back.a > 0.0 ? back.rgb / back.a : vec3(0.0);
+  vec3 rgb = src.rgb * (1.0 - back.a) + blend(cb, cs) * src.a * back.a + back.rgb * (1.0 - src.a);
+  o_color = vec4(rgb, src.a + back.a * (1.0 - src.a));
 }`;

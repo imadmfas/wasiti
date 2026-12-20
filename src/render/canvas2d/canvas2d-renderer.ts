@@ -1,5 +1,7 @@
 import { roundShape, SHAPE_SIZE } from '../../core/brush/shapes';
 import type { Stamp } from '../../core/brush/types';
+import type { CompositeOp } from '../../core/document/composite';
+import type { BlendMode } from '../../core/document/model';
 import { TileGrid } from '../../core/tiles/tile-grid';
 import type { ViewTransform } from '../../core/view/viewport';
 import type { Renderer, RendererInit, Rgb, StrokeStyle } from '../renderer';
@@ -8,6 +10,19 @@ interface Surface {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
 }
+
+const COMPOSITE: Record<BlendMode, GlobalCompositeOperation> = {
+  normal: 'source-over',
+  multiply: 'multiply',
+  screen: 'screen',
+  overlay: 'overlay',
+  'soft-light': 'soft-light',
+  add: 'lighter',
+  darken: 'darken',
+  lighten: 'lighten',
+  color: 'color',
+  luminosity: 'luminosity',
+};
 
 const css = (c: Rgb): string =>
   `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`;
@@ -24,7 +39,8 @@ function makeSurface(width: number, height: number): Surface {
 /**
  * Fallback backend for devices without WebGL2. It keeps the same stroke
  * model as the WebGL2 backend (layer + stroke buffer + preview buffer) and
- * supports dab shapes, per-dab colour, erasing and tile read/write. Grain
+ * supports dab shapes, per-dab colour, erasing, layers, masks, clipping,
+ * groups and the blend modes through the browser's own compositing. Grain
  * textures are not applied here; that is the stated limit of this mode.
  */
 export class Canvas2DRenderer implements Renderer {
@@ -36,17 +52,28 @@ export class Canvas2DRenderer implements Renderer {
 
   private readonly ctx: CanvasRenderingContext2D;
   private readonly grid: TileGrid;
-  private readonly layer: Surface;
+  private readonly surfaces = new Map<string, Surface>();
   private readonly stroke: Surface;
   private readonly preview: Surface;
-  private scratch: Surface | null = null;
+  /** The composited document; redrawn only when something changed. */
+  private readonly picture: Surface;
+  /** One layer with its stroke, mask and clip applied, ready to be blended. */
+  private readonly scratch: Surface;
+  /** Isolated contents of a group; allocated when first needed. */
+  private groupBuffer: Surface | null = null;
+  /** A mask with the live stroke applied; allocated when first needed. */
+  private maskBuffer: Surface | null = null;
+  private pictureKey = '';
+  private contentRevision = 0;
   /** Shape coverage as an opaque-white image with alpha. */
   private readonly mask: Surface;
   /** The mask tinted with the current dab colour. */
   private readonly sprite: Surface;
   private spriteColor = -1;
   private style: StrokeStyle = {
+    target: '',
     mode: 'paint',
+    alphaLock: false,
     opacity: 1,
     shape: 'round',
     hardness: 0.8,
@@ -70,7 +97,8 @@ export class Canvas2DRenderer implements Renderer {
     this.grid = new TileGrid(init.docWidth, init.docHeight, init.tileSize);
     const attrs = ctx.getContextAttributes?.() as { desynchronized?: boolean } | undefined;
     this.desynchronized = Boolean(attrs?.desynchronized);
-    this.layer = makeSurface(init.docWidth, init.docHeight);
+    this.picture = makeSurface(init.docWidth, init.docHeight);
+    this.scratch = makeSurface(init.docWidth, init.docHeight);
     this.stroke = makeSurface(init.docWidth, init.docHeight);
     this.preview = makeSurface(init.docWidth, init.docHeight);
     this.mask = makeSurface(SHAPE_SIZE, SHAPE_SIZE);
@@ -152,64 +180,167 @@ export class Canvas2DRenderer implements Renderer {
     this.previewDirty = stamps.length > 0;
   }
 
-  commitStroke(): void {
-    if (!this.strokeActive) return;
-    const ctx = this.layer.ctx;
-    ctx.globalCompositeOperation = this.style.mode === 'erase' ? 'destination-out' : 'source-over';
+  createSurface(id: string): void {
+    if (!this.surfaces.has(id)) this.surfaces.set(id, makeSurface(this.docWidth, this.docHeight));
+    this.contentRevision++;
+  }
+
+  deleteSurface(id: string): void {
+    const surface = this.surfaces.get(id);
+    if (!surface) return;
+    surface.canvas.width = 0;
+    surface.canvas.height = 0;
+    this.surfaces.delete(id);
+    this.contentRevision++;
+  }
+
+  hasSurface(id: string): boolean {
+    return this.surfaces.has(id);
+  }
+
+  clearSurface(id: string): void {
+    this.surfaces.get(id)?.ctx.clearRect(0, 0, this.docWidth, this.docHeight);
+    this.contentRevision++;
+  }
+
+  /** Applies the stroke buffers to `ctx` the way a commit would. */
+  private applyStroke(ctx: CanvasRenderingContext2D, withPreview: boolean): void {
+    ctx.globalCompositeOperation =
+      this.style.mode === 'erase' ? 'destination-out' : this.style.alphaLock ? 'source-atop' : 'source-over';
     ctx.globalAlpha = this.style.opacity;
     ctx.drawImage(this.stroke.canvas, 0, 0);
+    if (withPreview && this.previewDirty) ctx.drawImage(this.preview.canvas, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+  }
+
+  commitStroke(): void {
+    if (!this.strokeActive) return;
     this.strokeActive = false;
+    const target = this.surfaces.get(this.style.target);
+    if (!target) return;
+    this.applyStroke(target.ctx, false);
+    this.contentRevision++;
   }
 
   cancelStroke(): void {
     this.strokeActive = false;
   }
 
-  clearDocument(): void {
-    this.strokeActive = false;
-    this.layer.ctx.clearRect(0, 0, this.docWidth, this.docHeight);
-  }
-
-  readTiles(indices: readonly number[]): Promise<Map<number, Uint8Array>> {
+  readTiles(surface: string, indices: readonly number[]): Promise<Map<number, Uint8Array>> {
     const out = new Map<number, Uint8Array>();
+    const source = this.surfaces.get(surface);
+    if (!source) return Promise.resolve(out);
     for (const index of indices) {
       const r = this.grid.rect(index);
-      const image = this.layer.ctx.getImageData(r.x, r.y, r.w, r.h);
+      const image = source.ctx.getImageData(r.x, r.y, r.w, r.h);
       out.set(index, new Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength));
     }
     return Promise.resolve(out);
   }
 
-  writeTile(index: number, pixels: Uint8Array | null): void {
+  writeTile(surface: string, index: number, pixels: Uint8Array | null): void {
+    const target = this.surfaces.get(surface);
+    if (!target) return;
     const r = this.grid.rect(index);
+    this.contentRevision++;
     if (!pixels) {
-      this.layer.ctx.clearRect(r.x, r.y, r.w, r.h);
+      target.ctx.clearRect(r.x, r.y, r.w, r.h);
       return;
     }
-    const image = this.layer.ctx.createImageData(r.w, r.h);
+    const image = target.ctx.createImageData(r.w, r.h);
     image.data.set(pixels);
-    this.layer.ctx.putImageData(image, r.x, r.y);
+    target.ctx.putImageData(image, r.x, r.y);
   }
 
-  /** The layer with the live eraser stroke already cut out of it. */
-  private erasedLayer(): HTMLCanvasElement {
-    this.scratch ??= makeSurface(this.docWidth, this.docHeight);
-    const { canvas, ctx } = this.scratch;
+  /** The mask to use for a layer: the stored one, or a copy with the live stroke applied. */
+  private maskFor(id: string, live: boolean): HTMLCanvasElement | null {
+    const mask = this.surfaces.get(id);
+    if (!mask) return null;
+    if (!live || this.style.target !== id) return mask.canvas;
+    this.maskBuffer ??= makeSurface(this.docWidth, this.docHeight);
+    const { canvas, ctx } = this.maskBuffer;
     ctx.globalCompositeOperation = 'copy';
-    ctx.globalAlpha = 1;
-    ctx.drawImage(this.layer.canvas, 0, 0);
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.globalAlpha = this.style.opacity;
-    ctx.drawImage(this.stroke.canvas, 0, 0);
-    if (this.previewDirty) ctx.drawImage(this.preview.canvas, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
+    ctx.drawImage(mask.canvas, 0, 0);
+    this.applyStroke(ctx, true);
     return canvas;
   }
 
-  render(view: ViewTransform, background: Rgb): void {
+  /** Composites `ops` into `into`, starting from transparent. */
+  private runOps(ops: readonly CompositeOp[], into: Surface, withStroke: boolean): void {
+    const live = withStroke && this.strokeActive;
+    const { canvas: scratch, ctx: s } = this.scratch;
+    into.ctx.globalCompositeOperation = 'source-over';
+    into.ctx.globalAlpha = 1;
+    into.ctx.clearRect(0, 0, this.docWidth, this.docHeight);
+    let out = into;
+    for (const op of ops) {
+      if (op.type === 'beginGroup') {
+        this.groupBuffer ??= makeSurface(this.docWidth, this.docHeight);
+        out = this.groupBuffer;
+        out.ctx.globalCompositeOperation = 'source-over';
+        out.ctx.globalAlpha = 1;
+        out.ctx.clearRect(0, 0, this.docWidth, this.docHeight);
+        continue;
+      }
+      if (op.type === 'endGroup') {
+        const group = out;
+        out = into;
+        out.ctx.globalCompositeOperation = COMPOSITE[op.blend];
+        out.ctx.globalAlpha = op.opacity;
+        out.ctx.drawImage(group.canvas, 0, 0);
+        continue;
+      }
+      const source = this.surfaces.get(op.surface);
+      if (!source) continue;
+      s.globalCompositeOperation = 'copy';
+      s.globalAlpha = 1;
+      s.drawImage(source.canvas, 0, 0);
+      if (live && this.style.target === op.surface) this.applyStroke(s, true);
+      // A mask stores what is hidden, so it is cut out of the layer.
+      const mask = op.mask ? this.maskFor(op.mask, live) : null;
+      if (mask) {
+        s.globalCompositeOperation = 'destination-out';
+        s.drawImage(mask, 0, 0);
+      }
+      if (op.clip) {
+        const base = this.surfaces.get(op.clip.surface);
+        if (base) {
+          s.globalCompositeOperation = 'destination-in';
+          s.drawImage(base.canvas, 0, 0);
+        }
+        const baseMask = op.clip.mask ? this.surfaces.get(op.clip.mask) : null;
+        if (baseMask) {
+          s.globalCompositeOperation = 'destination-out';
+          s.drawImage(baseMask.canvas, 0, 0);
+        }
+      }
+      s.globalCompositeOperation = 'source-over';
+      out.ctx.globalCompositeOperation = COMPOSITE[op.blend];
+      out.ctx.globalAlpha = op.opacity;
+      out.ctx.drawImage(scratch, 0, 0);
+    }
+    into.ctx.globalCompositeOperation = 'source-over';
+    into.ctx.globalAlpha = 1;
+  }
+
+  flatten(ops: readonly CompositeOp[], into: string): void {
+    const target = this.surfaces.get(into);
+    if (!target) return;
+    this.runOps(ops, this.picture, false);
+    target.ctx.globalCompositeOperation = 'copy';
+    target.ctx.drawImage(this.picture.canvas, 0, 0);
+    target.ctx.globalCompositeOperation = 'source-over';
+    this.pictureKey = '';
+    this.contentRevision++;
+  }
+
+  render(view: ViewTransform, background: Rgb, ops: readonly CompositeOp[], revision: number): void {
+    const key = this.strokeActive ? '' : `${revision}:${this.contentRevision}`;
+    if (key === '' || key !== this.pictureKey) {
+      this.runOps(ops, this.picture, true);
+      this.pictureKey = key;
+    }
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -220,25 +351,20 @@ export class Canvas2DRenderer implements Renderer {
     ctx.setTransform(c, s, -s, c, view.tx * this.dpr, view.ty * this.dpr);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, this.docWidth, this.docHeight);
-    if (this.strokeActive && this.style.mode === 'erase') {
-      ctx.drawImage(this.erasedLayer(), 0, 0);
-      return;
-    }
-    ctx.drawImage(this.layer.canvas, 0, 0);
-    if (this.strokeActive) {
-      ctx.globalAlpha = this.style.opacity;
-      ctx.drawImage(this.stroke.canvas, 0, 0);
-      if (this.previewDirty) ctx.drawImage(this.preview.canvas, 0, 0);
-      ctx.globalAlpha = 1;
-    }
+    ctx.drawImage(this.picture.canvas, 0, 0);
   }
 
   dispose(): void {
-    for (const s of [this.layer, this.stroke, this.preview, this.mask, this.sprite, this.scratch]) {
+    const all = [
+      this.stroke, this.preview, this.picture, this.scratch, this.mask, this.sprite,
+      this.groupBuffer, this.maskBuffer, ...this.surfaces.values(),
+    ];
+    for (const s of all) {
       if (s) {
         s.canvas.width = 0;
         s.canvas.height = 0;
       }
     }
+    this.surfaces.clear();
   }
 }

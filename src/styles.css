@@ -777,3 +777,225 @@ button {
     display: none;
   }
 }
+
+/* ---------- Phase 4: layers ---------- */
+.icon-btn.small {
+  flex: none;
+  width: 36px;
+  height: 44px;
+}
+.icon-btn.small svg {
+  width: 19px;
+  height: 19px;
+}
+.icon-btn.collapsed svg {
+  transform: rotate(90deg);
+}
+.btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.btn.wide {
+  width: 100%;
+  margin-block: 4px;
+}
+/* The panel sits on the physical side opposite the sliders. */
+.layers-panel {
+  position: absolute;
+  top: calc(64px + env(safe-area-inset-top));
+  bottom: calc(72px + env(safe-area-inset-bottom));
+  right: calc(8px + env(safe-area-inset-right));
+  width: min(310px, calc(100% - 16px));
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.layers-panel.left {
+  right: auto;
+  left: calc(8px + env(safe-area-inset-left));
+}
+.layers-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 12px 2px;
+  border-bottom: 1px solid var(--border);
+}
+.layers-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.layers-count {
+  margin-inline: 8px auto;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.layers-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 8px 10px;
+}
+.layer-list {
+  position: relative;
+  display: grid;
+  gap: 3px;
+}
+.layer-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 48px;
+  padding-inline: 0 8px;
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.layer-row.child {
+  margin-inline-start: 18px;
+}
+.layer-row.active {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.layer-row.dragging {
+  opacity: 0.45;
+}
+.layer-row.drop-onto {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+.layer-row.hidden-node .layer-name,
+.layer-row.hidden-node .layer-thumb {
+  opacity: 0.45;
+}
+.grip {
+  cursor: grab;
+  touch-action: none;
+  color: var(--text-dim);
+}
+.layer-thumb {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  /* Checkerboard shows through transparent areas. */
+  background:
+    repeating-conic-gradient(#d0d0d0 0% 25%, #ffffff 0% 50%) 0 0 / 10px 10px;
+}
+.layer-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline-start: 6px;
+  font-weight: 500;
+}
+.layer-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.layer-name svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  color: var(--text-dim);
+}
+.layer-badges {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-dim);
+}
+.badge {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}
+.badge svg {
+  width: 15px;
+  height: 15px;
+}
+.badge.text {
+  font-size: 14px;
+  font-weight: 700;
+}
+.badge.mask {
+  border-radius: 4px;
+  border: 1.5px solid var(--text-dim);
+  background: linear-gradient(135deg, var(--text-dim) 50%, transparent 50%);
+}
+.badge.mask.editing {
+  border-color: var(--accent);
+  background: linear-gradient(135deg, var(--accent) 50%, transparent 50%);
+}
+.badge.mask.off {
+  opacity: 0.4;
+}
+.drop-line {
+  position: absolute;
+  inset-inline: 0;
+  height: 3px;
+  margin-top: -3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.layer-options {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.field {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--hit);
+  font-weight: 500;
+}
+.field input,
+.field select {
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.layer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.layer-actions .btn {
+  flex: 1 1 auto;
+  padding: 0 12px;
+}
+@media (max-width: 640px) {
+  .layers-panel,
+  .layers-panel.left {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    height: min(56%, 460px);
+  }
+}
