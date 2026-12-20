@@ -16,7 +16,7 @@ Append `?renderer=2d` to the URL to force the Canvas 2D fallback.
 
 المشروع ملفوف بـ Capacitor في مجلد `android`. كل رفع إلى `main` يبني ملف APK تجريبيًّا عبر GitHub Actions (سير العمل «Build Android test APK») ويحفظه مرفقًا بالتشغيل باسم `mirsam-test-apk`.
 
-للبناء محليًّا (يلزم JDK 21 وAndroid SDK):
+للبناء محليًّا (يلزم Node 24 وJDK 21 وAndroid SDK 37):
 
 ```
 npm ci
