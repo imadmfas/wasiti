@@ -74,7 +74,6 @@ export const BRUSH_PRESETS: readonly BrushDef[] = [
     spacing: 0.1,
     roundness: 0.14,
     angle: -Math.PI / 3.6,
-    stabilizer: 0.15,
     dynamics: {
       size: [{ input: 'pressure', curve: line(0.82, 1) }],
     },

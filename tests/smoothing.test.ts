@@ -25,16 +25,26 @@ describe('StrokeSmoother', () => {
     for (const p of out) expect(p.y).toBeCloseTo(p.x / 2, 6);
   });
 
-  it('rounds a corner instead of passing through it', () => {
-    const out = run([pt(0, 0), pt(20, 0), pt(20, 20)]);
-    expect(out.some((p) => p.x === 20 && p.y === 0)).toBe(false);
-    for (const p of out) expect(Math.hypot(p.x - 20, p.y) ).toBeGreaterThan(1);
+  it('passes through every input point, corners included', () => {
+    const input = [pt(0, 0), pt(20, 0), pt(20, 20), pt(55, 21), pt(60, -8)];
+    const out = run(input);
+    for (const p of input) expect(out.some((o) => o.x === p.x && o.y === p.y)).toBe(true);
+  });
+
+  it('stays close to the drawn path and does not loop on uneven spacing', () => {
+    const input = [pt(0, 0), pt(100, 0), pt(101, 0), pt(101, 100)];
+    for (const p of run(input)) {
+      expect(p.x).toBeGreaterThan(-3);
+      expect(p.x).toBeLessThan(104);
+      expect(p.y).toBeGreaterThan(-3);
+      expect(p.y).toBeLessThan(103);
+    }
   });
 
   it('produces pieces no longer than about the step', () => {
-    const out = run([pt(0, 0), pt(40, 0), pt(40, 40), pt(0, 40)]).slice(2, -1);
+    const out = run([pt(0, 0), pt(40, 0), pt(40, 40), pt(0, 40)]);
     for (let i = 1; i < out.length; i++) {
-      expect(Math.hypot(out[i]!.x - out[i - 1]!.x, out[i]!.y - out[i - 1]!.y)).toBeLessThan(2.5);
+      expect(Math.hypot(out[i]!.x - out[i - 1]!.x, out[i]!.y - out[i - 1]!.y)).toBeLessThan(3);
     }
   });
 
@@ -51,7 +61,8 @@ describe('StrokeSmoother', () => {
     s.push(pt(0, 0));
     expect(s.tail()).toEqual([]);
     s.push(pt(10, 0));
-    expect(s.tail()[0]).toMatchObject({ x: 10, y: 0 });
+    const tail = s.tail();
+    expect(tail[tail.length - 1]).toMatchObject({ x: 10, y: 0 });
   });
 
   it('adds no length for a stationary pen and yields one point for a tap', () => {

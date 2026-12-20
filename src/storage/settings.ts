@@ -34,6 +34,8 @@ export interface Settings {
   brushOpacity: number;
   colorIndex: number;
   installHintDismissed: boolean;
+  /** Bumped when a default changes in a way saved settings must follow. */
+  version: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -43,7 +45,7 @@ export const DEFAULT_SETTINGS: Settings = {
   prediction: true,
   pressureCurve: LINEAR_PRESSURE.map((p) => ({ ...p })),
   defaultPressure: 0.5,
-  stabilizer: 0.15,
+  stabilizer: 0,
   twoFingerTapUndo: true,
   threeFingerTapRedo: !systemReservesMultiFingerGestures,
   fourFingerTapHidesUi: !systemReservesMultiFingerGestures,
@@ -53,6 +55,7 @@ export const DEFAULT_SETTINGS: Settings = {
   brushOpacity: 1,
   colorIndex: 0,
   installHintDismissed: false,
+  version: 2,
 };
 
 const KEY = 'settings';
@@ -79,7 +82,12 @@ function sanitize(saved: Record<string, unknown>): Partial<Settings> {
 export async function initSettings(): Promise<void> {
   try {
     const saved = await kvGet<Record<string, unknown>>(KEY);
-    if (saved) settings.value = { ...DEFAULT_SETTINGS, ...sanitize(saved) };
+    if (saved) {
+      const clean = sanitize(saved);
+      // Version 2: the stabiliser is opt-in; earlier builds enabled it by default.
+      if ((clean.version ?? 1) < 2) clean.stabilizer = 0;
+      settings.value = { ...DEFAULT_SETTINGS, ...clean, version: DEFAULT_SETTINGS.version };
+    }
   } catch (err) {
     console.warn('Settings could not be loaded; using defaults.', err);
   }

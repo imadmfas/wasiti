@@ -139,7 +139,9 @@ export class BrushStroke {
     const tip = this.stabilizer.enabled ? this.stabilizer.penTip : null;
     if (tip) tail.push(tip);
     const last = tail[tail.length - 1];
-    if (this.settings.prediction && last) {
+    // Look-ahead is for pens only: a finger hides its own contact point, so a
+    // predicted tip that is later corrected reads as the line shifting about.
+    if (this.settings.prediction && last && this.lastRaw?.pointerType === 'pen') {
       if (predicted.length > 0) {
         for (const raw of predicted) tail.push(this.toDoc(raw));
       } else if (!tip) {
