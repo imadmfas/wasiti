@@ -73,7 +73,8 @@ export const BRUSH_PRESETS: readonly BrushDef[] = [
     size: 34,
     spacing: 0.1,
     roundness: 0.14,
-    angle: -Math.PI / 3.6,
+    // Nib edge at 62 degrees from the writing line, leaning left as a reed pen is held.
+    angle: (-62 * Math.PI) / 180,
     dynamics: {
       size: [{ input: 'pressure', curve: line(0.82, 1) }],
     },
