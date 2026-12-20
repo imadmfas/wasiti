@@ -9,6 +9,25 @@ export const isIOS: boolean =
 
 export const isAndroid: boolean = /Android/.test(ua);
 
+let maxSide: number | null = null;
+
+/** Longest canvas side the graphics hardware accepts, capped at what the app offers. */
+export function maxCanvasSide(cap = 4096): number {
+  if (maxSide === null) {
+    maxSide = 4096;
+    try {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (gl) {
+        maxSide = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+      }
+    } catch {
+      maxSide = 4096;
+    }
+  }
+  return Math.min(cap, maxSide);
+}
+
 /** True when running as an installed app (home-screen PWA or native shell). */
 export function isStandalone(): boolean {
   if (typeof window === 'undefined') return false;

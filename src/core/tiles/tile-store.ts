@@ -14,6 +14,8 @@ export class TileStore {
   constructor(
     readonly grid: TileGrid,
     readonly premultiplied: boolean,
+    /** Told the index of every tile that is replaced or removed. */
+    private readonly onChange?: (index: number) => void,
   ) {}
 
   get(index: number): TileRef | null {
@@ -23,6 +25,7 @@ export class TileStore {
   set(index: number, ref: TileRef | null): void {
     const previous = this.tiles.get(index);
     if (previous === ref) return;
+    this.onChange?.(index);
     if (previous) previous.live = false;
     if (ref) {
       ref.live = true;

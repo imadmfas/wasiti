@@ -2,14 +2,28 @@ import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { settings } from '../storage/settings';
 import { CanvasScreen } from './screens/canvas-screen';
+import { GalleryScreen } from './screens/gallery-screen';
 import { DiagnosticsScreen } from './screens/diagnostics-screen';
 
-type Route = 'canvas' | 'diagnostics';
+type Route = { screen: 'gallery' } | { screen: 'diagnostics' } | { screen: 'canvas'; artId: string };
 
-const currentRoute = (): Route => (location.hash === '#/diagnostics' ? 'diagnostics' : 'canvas');
+function currentRoute(): Route {
+  if (location.hash === '#/diagnostics') return { screen: 'diagnostics' };
+  const art = /^#\/art\/([A-Za-z0-9]+)$/.exec(location.hash);
+  return art ? { screen: 'canvas', artId: art[1]! } : { screen: 'gallery' };
+}
+
+/** After an unexpected close the app returns to the canvas that was open. */
+function restoreSession(): void {
+  const open = settings.value.openArtId;
+  if (open && (location.hash === '' || location.hash === '#' || location.hash === '#/')) location.hash = `#/art/${open}`;
+}
 
 export function App(): JSX.Element {
-  const [route, setRoute] = useState<Route>(currentRoute);
+  const [route, setRoute] = useState<Route>(() => {
+    restoreSession();
+    return currentRoute();
+  });
   const theme = settings.value.theme;
 
   useEffect(() => {
@@ -24,5 +38,7 @@ export function App(): JSX.Element {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
   }, [theme]);
 
-  return route === 'diagnostics' ? <DiagnosticsScreen /> : <CanvasScreen />;
+  if (route.screen === 'diagnostics') return <DiagnosticsScreen />;
+  if (route.screen === 'canvas') return <CanvasScreen artId={route.artId} />;
+  return <GalleryScreen />;
 }

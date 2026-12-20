@@ -1,6 +1,8 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { activeCopies, activeGuide, assistActive } from '../../app/assist';
+import { imageOnDocument } from '../../app/import-image';
+import { createSession, type SaveState, type Session } from '../../app/session';
 import { createFloodService } from '../../app/flood-service';
 import { Painter, type PainterState, type StrokeTarget } from '../../app/painter';
 import { placeOnDocument, prepareTextFont, rasterizeText } from '../../app/text-raster';
@@ -25,8 +27,10 @@ import { num, t, type MessageKey } from '../../i18n';
 import { CanvasInput, type RawSample } from '../../input/canvas-input';
 import { isIOS, isStandalone } from '../../platform/env';
 import { createRenderer } from '../../render/create';
+import { premultiply, unpremultiply } from '../../core/export/pixels';
 import { createDeflateCodec } from '../../storage/deflate';
-import { settings, updateSettings, type AppTool } from '../../storage/settings';
+import { getArt, loadArt, type ArtMeta, type LoadedArt } from '../../storage/gallery';
+import { DEFAULT_SETTINGS, settings, updateSettings, type AppTool } from '../../storage/settings';
 import { BrushStroke } from '../../tools/brush-stroke';
 import { cssColor } from '../color-css';
 import { ConfirmDialog } from '../components/dialog';
@@ -37,13 +41,12 @@ import { VSlider } from '../components/vslider';
 import { AssistPanel } from '../panels/assist-panel';
 import { BrushPanel, brushName } from '../panels/brush-panel';
 import { ColorPanel } from '../panels/color-panel';
+import { FilePanel } from '../panels/file-panel';
 import { LayersPanel } from '../panels/layers-panel';
 import { SettingsPanel } from '../panels/settings-panel';
 import { TextDialog } from '../panels/text-dialog';
 import { ToolOptions, TransformBar } from '../panels/tool-options';
 
-/** Default document size; canvas presets arrive with the gallery. */
-const DOC_SIZE = 2048;
 const BACKGROUND: Record<'dark' | 'light', Rgb> = {
   dark: [0.086, 0.09, 0.106],
   light: [0.835, 0.843, 0.859],
@@ -85,7 +88,7 @@ const SHAPE_TOAST: Record<Shape['kind'], MessageKey> = {
 
 const isBrushTool = (tool: AppTool): tool is ToolMode => tool === 'paint' || tool === 'erase' || tool === 'smudge';
 
-type Panel = 'settings' | 'brushes' | 'color' | 'clear' | 'assist' | null;
+type Panel = 'settings' | 'brushes' | 'color' | 'clear' | 'assist' | 'file' | null;
 
 /** Shape being dragged out on the canvas, in document coordinates. */
 type DragShape =
@@ -101,7 +104,52 @@ const BLOCK_TOAST: Record<Extract<StrokeTarget, { ok: false }>['reason'], Messag
   busy: null,
 };
 
-export function CanvasScreen(): JSX.Element {
+/** Opens a saved canvas: reads it from storage, then hands it to the drawing view. */
+export function CanvasScreen({ artId }: { artId: string }): JSX.Element {
+  const [opened, setOpened] = useState<{ meta: ArtMeta; loaded: LoadedArt | null } | 'missing' | null>(null);
+  useEffect(() => {
+    let current = true;
+    setOpened(null);
+    void (async () => {
+      try {
+        const meta = await getArt(artId);
+        const loaded = meta ? await loadArt(artId) : null;
+        if (current) setOpened(meta ? { meta, loaded } : 'missing');
+      } catch (err) {
+        console.warn('The canvas could not be opened.', err);
+        if (current) setOpened('missing');
+      }
+    })();
+    return () => {
+      current = false;
+    };
+  }, [artId]);
+  if (opened === null) {
+    return (
+      <div class="canvas-screen notice" role="status">
+        {t('gallery.opening')}
+      </div>
+    );
+  }
+  if (opened === 'missing') {
+    return (
+      <div class="canvas-screen notice">
+        <p>{t('gallery.missing')}</p>
+        <a class="btn primary link" href="#/" onClick={() => updateSettings({ openArtId: '' })}>
+          {t('file.gallery')}
+        </a>
+      </div>
+    );
+  }
+  return <CanvasView key={opened.meta.id} meta={opened.meta} loaded={opened.loaded} />;
+}
+
+function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null }): JSX.Element {
+  const docW = meta.width;
+  const docH = meta.height;
+  const sessionRef = useRef<Session | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>('saved');
+  const [art, setArt] = useState<ArtMeta>(meta);
   const hostRef = useRef<HTMLDivElement>(null);
   const painterRef = useRef<Painter | null>(null);
   const viewRef = useRef<ViewTransform>({ tx: 0, ty: 0, scale: 1, rotation: 0 });
@@ -179,11 +227,45 @@ export function CanvasScreen(): JSX.Element {
     const forced = new URLSearchParams(location.search).get('renderer') === '2d' ? 'canvas2d' : 'auto';
     const renderer = createRenderer(
       () => host.appendChild(document.createElement('canvas')),
-      { docWidth: DOC_SIZE, docHeight: DOC_SIZE, tileSize: TILE_SIZE, assets: brushAssets() },
+      { docWidth: docW, docHeight: docH, tileSize: TILE_SIZE, assets: brushAssets() },
       forced,
     );
     const floodService = createFloodService();
+    // Tiles written by the other renderer hold colour in the other form; convert once and save everything back.
+    let initial: (LoadedArt & { resave?: boolean }) | null = loaded;
+    if (initial && meta.premultiplied !== renderer.premultipliedTiles) {
+      for (const tile of initial.tiles) (renderer.premultipliedTiles ? premultiply : unpremultiply)(tile.pixels);
+      initial = { ...initial, resave: true };
+    }
+    const session = createSession(
+      meta,
+      () => painterRef.current,
+      (state, latest) => {
+        setSaveState(state);
+        setArt(latest);
+      },
+    );
+    sessionRef.current = session;
+    updateSettings({ openArtId: meta.id });
+    // Guides laid out for another canvas size would sit off the paper.
+    const sizeKey = `${docW}x${docH}`;
+    if (settings.value.assistFor !== sizeKey) {
+      const place = (list: readonly number[]): number[] => list.map((v, i) => Math.round((v * (i % 2 === 0 ? docW : docH)) / 2048));
+      updateSettings({
+        assistFor: sizeKey,
+        rulerLine: place(DEFAULT_SETTINGS.rulerLine),
+        vanishing: place(DEFAULT_SETTINGS.vanishing),
+        symmetryCenter: place(DEFAULT_SETTINGS.symmetryCenter),
+      });
+    }
+    const saveOnHide = (): void => {
+      if (document.visibilityState === 'hidden') void session.flush(true);
+    };
+    document.addEventListener('visibilitychange', saveOnHide);
+    window.addEventListener('pagehide', saveOnHide);
     const painter = new Painter(renderer, {
+      initial,
+      onChange: () => session.schedule(),
       tileSize: TILE_SIZE,
       codec: createDeflateCodec(),
       deviceMemoryGb: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
@@ -200,6 +282,8 @@ export function CanvasScreen(): JSX.Element {
     stateRef.current = painter.state;
     setPainterState(painter.state);
     painterRef.current = painter;
+    // A canvas opened for the first time has nothing on disk yet.
+    session.schedule();
     supportsDistortRef.current = renderer.supportsDistort;
     setRendererKind(renderer.kind);
     if (renderer.kind === 'canvas2d') showToast('toast.limitedRenderer');
@@ -217,7 +301,7 @@ export function CanvasScreen(): JSX.Element {
       const insets = uiHiddenRef.current
         ? 16
         : { top: 64, bottom: 68, left: slider === 'left' ? 66 : 12, right: slider === 'right' ? 66 : 12 };
-      setView(fitView(DOC_SIZE, DOC_SIZE, host.clientWidth, host.clientHeight, insets));
+      setView(fitView(docW, docH, host.clientWidth, host.clientHeight, insets));
     };
     fitRef.current = fit;
 
@@ -337,14 +421,14 @@ export function CanvasScreen(): JSX.Element {
       const flood = { tolerance: cfg.fillTolerance, gap: cfg.fillGap };
       const reference = cfg.fillAllLayers ? 'all' : 'layer';
       if (tool === 'fill') {
-        if (at.x < 0 || at.y < 0 || at.x >= DOC_SIZE || at.y >= DOC_SIZE) return showToast('toast.fillOutside');
+        if (at.x < 0 || at.y < 0 || at.x >= docW || at.y >= docH) return showToast('toast.fillOutside');
         if (!painter.selectionCovers(at)) return showToast('toast.fillOutsideSelection');
         noteColorUse();
         void painter.fill(at, cfg.color, cfg.brushOpacity, flood, reference).then(reportBlock);
         return;
       }
       if (tool === 'text') {
-        if (at.x < 0 || at.y < 0 || at.x >= DOC_SIZE || at.y >= DOC_SIZE) return showToast('toast.textOutside');
+        if (at.x < 0 || at.y < 0 || at.x >= docW || at.y >= docH) return showToast('toast.textOutside');
         setTextAt(at);
         return;
       }
@@ -369,11 +453,11 @@ export function CanvasScreen(): JSX.Element {
       }
       const mask =
         shape.kind === 'rect'
-          ? rectMask(DOC_SIZE, DOC_SIZE, shape.a.x, shape.a.y, shape.b.x, shape.b.y)
+          ? rectMask(docW, docH, shape.a.x, shape.a.y, shape.b.x, shape.b.y)
           : shape.kind === 'ellipse'
-            ? ellipseMask(DOC_SIZE, DOC_SIZE, shape.a.x, shape.a.y, shape.b.x, shape.b.y)
+            ? ellipseMask(docW, docH, shape.a.x, shape.a.y, shape.b.x, shape.b.y)
             : shape.kind === 'lasso'
-              ? polygonMask(DOC_SIZE, DOC_SIZE, shape.points)
+              ? polygonMask(docW, docH, shape.points)
               : null;
       if (mask) painter.select(mask, cfg.selectMode);
     };
@@ -487,10 +571,16 @@ export function CanvasScreen(): JSX.Element {
       observer.disconnect();
       input.dispose();
       floodService.dispose();
-      renderer.dispose();
-      host.replaceChildren();
-      painterRef.current = null;
+      document.removeEventListener('visibilitychange', saveOnHide);
+      window.removeEventListener('pagehide', saveOnHide);
       inputRef.current = null;
+      // Save what is pending before the canvas and its pixels are let go.
+      session.dispose();
+      void session.flush().finally(() => {
+        if (painterRef.current === painter) painterRef.current = null;
+        renderer.dispose();
+        host.replaceChildren();
+      });
       window.clearTimeout(toastTimer.current);
     };
   }, []);
@@ -577,7 +667,7 @@ export function CanvasScreen(): JSX.Element {
     await prepareTextFont(style, text);
     const image = rasterizeText(text, style);
     if (!image) return;
-    const placed = placeOnDocument(image, DOC_SIZE, DOC_SIZE, at.x, at.y);
+    const placed = placeOnDocument(image, docW, docH, at.x, at.y);
     const title = text.trim().replace(/\s+/g, ' ');
     const name = t('text.layerName', { text: title.length > 18 ? `${title.slice(0, 18)}…` : title });
     const result = await painter.addImageLayer(name, placed.pixels, placed.box);
@@ -585,6 +675,29 @@ export function CanvasScreen(): JSX.Element {
     if (result !== 'ok') return;
     noteColorUse();
     beginTransform();
+  };
+
+  /** Brings a picture in as a new layer, fitted to the paper and ready to be placed. */
+  const insertImage = async (file: File): Promise<void> => {
+    const painter = painterRef.current;
+    if (!painter) return;
+    setPanel(null);
+    try {
+      const placed = await imageOnDocument(file, docW, docH);
+      const base = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || t('file.insert.layer');
+      const result = await painter.addImageLayer(base, placed.pixels, placed.box);
+      if (result === 'full') return showToast('toast.layerLimit');
+      if (result === 'ok') beginTransform();
+    } catch (err) {
+      console.warn('Image import failed.', err);
+      showToast('toast.importFailed');
+    }
+  };
+
+  const goGallery = async (): Promise<void> => {
+    await sessionRef.current?.flush(true);
+    updateSettings({ openArtId: '' });
+    location.hash = '#/';
   };
 
   const painter = painterRef.current;
@@ -629,7 +742,7 @@ export function CanvasScreen(): JSX.Element {
     <div class="canvas-screen">
       <div ref={hostRef} class="canvas-host" />
 
-      <GuidesOverlay view={view} docWidth={DOC_SIZE} docHeight={DOC_SIZE} handles={!uiHidden && !transform} />
+      <GuidesOverlay view={view} docWidth={docW} docHeight={docH} handles={!uiHidden && !transform} />
       {dragShape && <svg class="overlay">{renderDragShape(dragShape)}</svg>}
       {transform && painter && (
         <TransformOverlay
@@ -651,6 +764,7 @@ export function CanvasScreen(): JSX.Element {
       {!uiHidden && (
         <>
           <nav class="topbar" aria-label={t('app.name')}>
+            {barButton('gallery', 'bar.file', () => setPanel('file'))}
             {barButton('undo', 'bar.undo', undo, !painterState?.canUndo || transform !== null)}
             {barButton('redo', 'bar.redo', redo, !painterState?.canRedo || transform !== null)}
             <span class="bar-sep" />
@@ -671,7 +785,6 @@ export function CanvasScreen(): JSX.Element {
             >
               <Icon name="assist" />
             </button>
-            {barButton('clear', 'bar.clear', () => setPanel('clear'), transform !== null)}
             {barButton('settings', 'bar.settings', () => setPanel('settings'))}
             {barButton('hide', 'bar.hideUi', () => setHidden(true))}
           </nav>
@@ -773,6 +886,7 @@ export function CanvasScreen(): JSX.Element {
           side={s.leftHanded ? 'left' : 'right'}
           onClose={() => setShowLayers(false)}
           onToast={showToast}
+          onClear={() => setPanel('clear')}
         />
       )}
 
@@ -806,14 +920,28 @@ export function CanvasScreen(): JSX.Element {
       {panel === 'settings' && (
         <SettingsPanel
           rendererKind={rendererKind}
-          docWidth={DOC_SIZE}
-          docHeight={DOC_SIZE}
+          docWidth={docW}
+          docHeight={docH}
           onClose={() => setPanel(null)}
         />
       )}
       {panel === 'brushes' && <BrushPanel onClose={() => setPanel(null)} />}
       {panel === 'color' && <ColorPanel onClose={() => setPanel(null)} />}
-      {panel === 'assist' && <AssistPanel docWidth={DOC_SIZE} docHeight={DOC_SIZE} onClose={() => setPanel(null)} />}
+      {panel === 'file' && painter && painterState && sessionRef.current && (
+        <FilePanel
+          art={art}
+          saveState={saveState}
+          painter={painter}
+          doc={painterState.doc}
+          session={sessionRef.current}
+          busy={transform !== null}
+          onGallery={() => void goGallery()}
+          onInsertImage={(file) => void insertImage(file)}
+          onToast={showToast}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === 'assist' && <AssistPanel docWidth={docW} docHeight={docH} onClose={() => setPanel(null)} />}
       {textAt && <TextDialog onConfirm={(text) => void placeText(text)} onCancel={() => setTextAt(null)} />}
       {panel === 'clear' && (
         <ConfirmDialog

@@ -1271,3 +1271,218 @@ button {
 .text-dialog .hint {
   margin: 8px 0 14px;
 }
+
+/* ---------- Phase 7: gallery, files ---------- */
+.canvas-screen.notice {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-dim);
+}
+.gallery {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  overflow: hidden;
+}
+.gallery-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.gallery-head h1 {
+  margin: 0;
+  font-size: 22px;
+}
+.gallery-tools,
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.button-row {
+  margin-block: 8px;
+}
+.gallery-main {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+}
+.gallery-empty {
+  max-width: 420px;
+  margin: 12vh auto 0;
+  text-align: center;
+  color: var(--text-dim);
+}
+.gallery-empty h2 {
+  margin: 0 0 6px;
+  color: var(--text);
+  font-size: 19px;
+}
+.art-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.art-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.art-thumb {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  padding: 10px;
+  background: var(--surface-2);
+  border: 0;
+}
+.art-thumb img,
+.art-blank {
+  max-width: 100%;
+  max-height: 100%;
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgb(0 0 0 / 35%);
+}
+.art-blank {
+  width: 70%;
+  aspect-ratio: 1;
+}
+.art-info {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-block: 4px;
+  padding-inline: 12px 2px;
+}
+.art-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.art-text strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gallery-foot {
+  flex: none;
+  padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.gallery-foot p {
+  margin: 0;
+}
+.gallery-toast {
+  position: fixed;
+  inset-block-end: calc(64px + env(safe-area-inset-bottom));
+}
+.working {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--accent);
+  border-radius: 11px;
+}
+.gallery-main > .working {
+  margin: 0 0 14px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-block: 10px 6px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.field.compact {
+  flex: 1;
+  min-width: 110px;
+  margin: 0;
+}
+.field input {
+  width: 100%;
+  min-height: var(--hit);
+  padding: 0 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block: 8px;
+}
+.preset {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 12px;
+  align-items: center;
+  min-height: 52px;
+  padding: 6px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  text-align: start;
+}
+.preset[aria-checked='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.preset:disabled {
+  opacity: 0.45;
+}
+.preset-name {
+  font-weight: 500;
+}
+.preset-size {
+  grid-row: 2;
+  justify-self: start;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.preset-layers {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.sheet .dialog-actions {
+  margin-top: 12px;
+}
+.btn:disabled {
+  opacity: 0.45;
+}

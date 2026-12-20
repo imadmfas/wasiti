@@ -81,6 +81,21 @@ export interface PainterOptions {
   flood: FloodService;
   onState: (state: PainterState) => void;
   onRepaint: () => void;
+  /** A saved document to start from instead of an empty one. */
+  initial?: {
+    doc: DocState;
+    tiles: ReadonlyArray<{ surface: string; index: number; pixels: Uint8Array }>;
+    /** Write everything back on the first save (the tiles were converted on the way in). */
+    resave?: boolean;
+  } | null;
+  /** Called whenever the document or its pixels change in a way worth saving. */
+  onChange?: () => void;
+}
+
+/** What has changed since the last save. */
+export interface PendingChanges {
+  doc: DocState;
+  tiles: Array<{ surface: string; index: number; pixels: Uint8Array | null }>;
 }
 
 /**
@@ -110,6 +125,9 @@ export class Painter {
   private transform: (TransformState & { surface: string }) | null = null;
   /** Counts flood fills in flight; strokes wait so they cannot race the fill's result. */
   private working = 0;
+  /** Tiles changed since the last `takeChanges`, by surface. */
+  private readonly dirty = new Map<string, Set<number>>();
+  private docDirty = false;
 
   constructor(
     private readonly renderer: Renderer,
@@ -119,9 +137,72 @@ export class Painter {
     this.budget = layerBudget(renderer.docWidth, renderer.docHeight, options.deviceMemoryGb);
     this.history = new History<DocState>(MAX_UNDO_STEPS, options.codec);
     this.codec = options.codec ?? IDENTITY_CODEC;
-    this.doc = createDocument(renderer.docWidth, renderer.docHeight, options.firstLayerName);
+    const initial = options.initial;
+    const fits = initial && initial.doc.width === renderer.docWidth && initial.doc.height === renderer.docHeight;
+    this.doc = fits ? initial.doc : createDocument(renderer.docWidth, renderer.docHeight, options.firstLayerName);
     this.syncSurfaces();
+    if (fits) {
+      for (const tile of initial.tiles) {
+        const store = this.stores.get(tile.surface);
+        const rect = tile.index >= 0 && tile.index < this.grid.count ? this.grid.rect(tile.index) : null;
+        // A tile of the wrong size cannot belong to this canvas; leave it out.
+        if (!store || !rect || tile.pixels.length !== rect.w * rect.h * 4) continue;
+        this.renderer.writeTile(tile.surface, tile.index, tile.pixels);
+        store.set(tile.index, new TileRef(tile.pixels));
+        this.touch(tile.surface);
+      }
+      if (!initial.resave) this.dirty.clear();
+    }
     this.setDoc(this.doc);
+    // A brand-new document is itself something to save; a loaded one is not.
+    this.docDirty = !fits || initial.resave === true;
+  }
+
+  private newStore(surface: string): TileStore {
+    return new TileStore(this.grid, this.renderer.premultipliedTiles, (index) => {
+      let set = this.dirty.get(surface);
+      if (!set) this.dirty.set(surface, (set = new Set()));
+      set.add(index);
+    });
+  }
+
+  /** Resolves when every recorded action so far has been fully captured. */
+  get idle(): Promise<void> {
+    return this.queue;
+  }
+
+  /** Hands over what has changed since the last call, or null when nothing has. */
+  takeChanges(): PendingChanges | null {
+    if (!this.docDirty && this.dirty.size === 0) return null;
+    const live = new Set(surfaceIds(this.doc));
+    const tiles: PendingChanges['tiles'] = [];
+    for (const [surface, indices] of this.dirty) {
+      const store = this.stores.get(surface);
+      if (!store || !live.has(surface)) continue;
+      for (const index of indices) tiles.push({ surface, index, pixels: store.get(index)?.rawNow ?? null });
+    }
+    this.dirty.clear();
+    this.docDirty = false;
+    return { doc: this.doc, tiles };
+  }
+
+  /** Puts back changes whose save failed, so the next save tries them again. */
+  restoreChanges(changes: PendingChanges): void {
+    this.docDirty = true;
+    for (const tile of changes.tiles) {
+      let set = this.dirty.get(tile.surface);
+      if (!set) this.dirty.set(tile.surface, (set = new Set()));
+      set.add(tile.index);
+    }
+  }
+
+  /** The whole composited picture, document-sized RGBA in the renderer's tile format, without paper. */
+  picture(): Promise<Uint8Array> {
+    return this.renderer.readPicture(this.plan, this.planRevision);
+  }
+
+  get premultiplied(): boolean {
+    return this.renderer.premultipliedTiles;
   }
 
   // ---- state -------------------------------------------------------------
@@ -163,11 +244,13 @@ export class Painter {
   }
 
   private setDoc(doc: DocState): void {
+    this.docDirty = true;
     this.doc = doc;
     this.plan = compositePlan(doc);
     this.planRevision++;
     this.publish();
     this.options.onRepaint();
+    this.options.onChange?.();
   }
 
   private touch(surface: string): void {
@@ -179,7 +262,7 @@ export class Painter {
     const wanted = new Set(surfaceIds(this.doc));
     for (const id of wanted) {
       if (!this.renderer.hasSurface(id)) this.renderer.createSurface(id);
-      if (!this.stores.has(id)) this.stores.set(id, new TileStore(this.grid, this.renderer.premultipliedTiles));
+      if (!this.stores.has(id)) this.stores.set(id, this.newStore(id));
     }
     for (const id of [...this.stores.keys()]) {
       if (wanted.has(id)) continue;
@@ -196,7 +279,10 @@ export class Painter {
     this.queue = this.queue
       .then(task)
       .catch((err) => console.warn('Painter task failed:', err))
-      .then(() => this.publish());
+      .then(() => {
+        this.publish();
+        if (this.docDirty || this.dirty.size > 0) this.options.onChange?.();
+      });
   }
 
   // ---- painting ----------------------------------------------------------
@@ -265,7 +351,7 @@ export class Painter {
       this.doc = doc;
       for (const id of surfaceIds(doc)) {
         if (!this.renderer.hasSurface(id)) this.renderer.createSurface(id);
-        if (!this.stores.has(id)) this.stores.set(id, new TileStore(this.grid, this.renderer.premultipliedTiles));
+        if (!this.stores.has(id)) this.stores.set(id, this.newStore(id));
       }
     }
     entry.changes.forEach((change, i) => {

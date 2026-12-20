@@ -86,6 +86,8 @@ interface Props {
   side: 'left' | 'right';
   onClose: () => void;
   onToast: (key: MessageKey) => void;
+  /** Asks to empty the active layer (the screen confirms first). */
+  onClear: () => void;
 }
 
 interface Drag {
@@ -98,7 +100,7 @@ interface Drag {
   lineY: number;
 }
 
-export function LayersPanel({ state, painter, side, onClose, onToast }: Props): JSX.Element {
+export function LayersPanel({ state, painter, side, onClose, onToast, onClear }: Props): JSX.Element {
   const { doc } = state;
   const rows = displayRows(doc);
   const listRef = useRef<HTMLDivElement>(null);
@@ -390,6 +392,11 @@ export function LayersPanel({ state, painter, side, onClose, onToast }: Props): 
           {node.kind === 'group' && (
             <button class="btn" onClick={() => painter.ungroup(id)}>
               {t('layers.ungroup')}
+            </button>
+          )}
+          {node.kind === 'layer' && (
+            <button class="btn" onClick={onClear}>
+              {t('bar.clear')}
             </button>
           )}
           <button

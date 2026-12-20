@@ -105,6 +105,12 @@ export interface Settings {
   /** 400, 500 or 700: the weights of the bundled typeface. */
   textWeight: number;
   textAlign: TextAlign;
+  /** PNG export keeps the background transparent. */
+  exportTransparent: boolean;
+  /** Canvas that was open when the app was last used, reopened on start; empty when the gallery was. */
+  openArtId: string;
+  /** Canvas size the guide positions were last laid out for, as "WxH". */
+  assistFor: string;
   installHintDismissed: boolean;
   /** Bumped when a default changes in a way saved settings must follow. */
   version: number;
@@ -151,6 +157,9 @@ export const DEFAULT_SETTINGS: Settings = {
   textSize: 140,
   textWeight: 500,
   textAlign: 'right',
+  exportTransparent: false,
+  openArtId: '',
+  assistFor: '2048x2048',
   installHintDismissed: false,
   version: 3,
 };
