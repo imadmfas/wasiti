@@ -1057,7 +1057,7 @@ button {
   gap: 6px;
 }
 .chip {
-  min-height: 36px;
+  min-height: var(--hit);
   padding: 0 12px;
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -1485,4 +1485,46 @@ button {
 }
 .btn:disabled {
   opacity: 0.45;
+}
+
+/* ---------- Phase 8: brush library and editor ---------- */
+.chips.scroll {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-block: 4px 8px;
+  margin-inline: -4px;
+  padding-inline: 4px;
+  scrollbar-width: thin;
+}
+.chips.scroll .chip {
+  flex: none;
+}
+.brush-item {
+  grid-template-columns: 1fr;
+}
+.brush-sample {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  height: auto;
+  margin-block-end: 2px;
+  /* Samples are drawn in black; on a dark surface they are shown light. */
+  filter: invert(0.92);
+}
+:root[data-theme='light'] .brush-sample {
+  filter: none;
+}
+.brush-editor-sample {
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.mapping {
+  margin-block: 6px 12px;
+  padding: 4px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
 }

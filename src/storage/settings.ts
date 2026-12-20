@@ -1,4 +1,5 @@
 import { effect, signal } from '@preact/signals';
+import { normalizeCustomBrushes, type CustomBrush } from '../core/brush/custom';
 import { DEFAULT_BRUSH_ID } from '../core/brush/presets';
 import type { Rgb, ToolMode } from '../core/brush/types';
 import type { GradientKind } from '../core/fill/gradient';
@@ -58,6 +59,10 @@ export interface Settings {
   fourFingerTapHidesUi: boolean;
   tool: AppTool;
   brushId: string;
+  /** Brushes made by editing copies of library brushes. */
+  customBrushes: CustomBrush[];
+  /** Source of ids for custom brushes. */
+  customBrushSeq: number;
   brushSize: number;
   brushOpacity: number;
   color: Rgb;
@@ -129,6 +134,8 @@ export const DEFAULT_SETTINGS: Settings = {
   fourFingerTapHidesUi: !systemReservesMultiFingerGestures,
   tool: 'paint',
   brushId: DEFAULT_BRUSH_ID,
+  customBrushes: [],
+  customBrushSeq: 0,
   brushSize: 12,
   brushOpacity: 1,
   color: [0.09, 0.09, 0.11],
@@ -202,6 +209,7 @@ export async function initSettings(): Promise<void> {
       if ((clean.version ?? 1) < 2) clean.stabilizer = 0;
       // Version 3: saved palettes arrive, starting with the starter swatches.
       if ((clean.version ?? 1) < 3) clean.palettes = [starterPalette()];
+      clean.customBrushes = normalizeCustomBrushes(clean.customBrushes);
       settings.value = { ...DEFAULT_SETTINGS, ...clean, version: DEFAULT_SETTINGS.version };
     }
     else settings.value = { ...DEFAULT_SETTINGS, palettes: [starterPalette()] };

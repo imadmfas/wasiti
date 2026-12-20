@@ -1,27 +1,58 @@
 import type { JSX } from 'preact';
-import { BRUSH_PRESETS } from '../../core/brush/presets';
-import { num, t, type MessageKey } from '../../i18n';
+import { useEffect, useState } from 'preact/hooks';
+import { brushPreview, PREVIEW_HEIGHT, PREVIEW_WIDTH } from '../../app/brush-preview';
+import { BRUSH_CATEGORIES, BRUSH_PRESETS, brushCategory, type BrushCategory } from '../../core/brush/presets';
+import type { BrushDef } from '../../core/brush/types';
+import { num, t } from '../../i18n';
 import { settings, updateSettings } from '../../storage/settings';
+import { BRUSH_LABELS, CATEGORY_LABELS } from '../brush-labels';
+import { deleteCustomBrush, duplicateBrush, isCustomBrush } from '../brushes';
 import { Scrim } from '../components/dialog';
 import { Icon } from '../components/icon';
 
-/** Display name and one-line description of each starter brush. */
-export const BRUSH_LABELS: Record<string, { name: MessageKey; hint: MessageKey }> = {
-  ink: { name: 'brush.ink', hint: 'brush.ink.hint' },
-  pencil: { name: 'brush.pencil', hint: 'brush.pencil.hint' },
-  reed: { name: 'brush.reed', hint: 'brush.reed.hint' },
-  airbrush: { name: 'brush.airbrush', hint: 'brush.airbrush.hint' },
-  chalk: { name: 'brush.chalk', hint: 'brush.chalk.hint' },
-  oil: { name: 'brush.oil', hint: 'brush.oil.hint' },
-  spray: { name: 'brush.spray', hint: 'brush.spray.hint' },
-};
-
-export function brushName(id: string): string {
-  return t((BRUSH_LABELS[id] ?? BRUSH_LABELS.ink!).name);
+/** A sample stroke of the brush, drawn by the brush engine itself. */
+export function BrushSample({ brush }: { brush: BrushDef }): JSX.Element {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    void brushPreview(brush)
+      .then((next) => current && setUrl(next))
+      .catch((err) => console.warn('Brush preview failed.', err));
+    return () => {
+      current = false;
+    };
+  }, [brush]);
+  return url ? (
+    <img class="brush-sample" src={url} width={PREVIEW_WIDTH} height={PREVIEW_HEIGHT} alt="" />
+  ) : (
+    <span class="brush-sample" style={{ aspectRatio: `${PREVIEW_WIDTH} / ${PREVIEW_HEIGHT}` }} />
+  );
 }
 
-export function BrushPanel({ onClose }: { onClose: () => void }): JSX.Element {
+type Tab = BrushCategory | 'mine';
+
+interface Props {
+  onClose: () => void;
+  /** Opens the editor on one of the person's own brushes. */
+  onEdit: (id: string) => void;
+}
+
+export function BrushPanel({ onClose, onEdit }: Props): JSX.Element {
   const s = settings.value;
+  const currentIsCustom = isCustomBrush(s.brushId);
+  const [tab, setTab] = useState<Tab>(() => (currentIsCustom ? 'mine' : (brushCategory(s.brushId) ?? 'ink')));
+  const pick = (brush: BrushDef): void => {
+    // Picking a brush adopts its natural size; the active tool keeps using it.
+    updateSettings({ brushId: brush.id, brushSize: brush.size });
+  };
+  const item = (brush: BrushDef, name: string, hint: string | null): JSX.Element => (
+    <button key={brush.id} class="brush-item" role="option" aria-selected={s.brushId === brush.id} onClick={() => pick(brush)}>
+      <BrushSample brush={brush} />
+      <strong>{name}</strong>
+      {hint && <span>{hint}</span>}
+    </button>
+  );
+  const tabs: Tab[] = [...BRUSH_CATEGORIES, 'mine'];
   return (
     <Scrim onDismiss={onClose}>
       <div class="sheet" role="dialog" aria-modal="true" aria-label={t('brushes.title')}>
@@ -32,27 +63,42 @@ export function BrushPanel({ onClose }: { onClose: () => void }): JSX.Element {
           </button>
         </div>
         <div class="sheet-body">
-          <div class="brush-list" role="listbox" aria-label={t('brushes.title')}>
-            {BRUSH_PRESETS.map((brush) => {
-              const label = BRUSH_LABELS[brush.id]!;
-              return (
-                <button
-                  key={brush.id}
-                  class="brush-item"
-                  role="option"
-                  aria-selected={s.brushId === brush.id}
-                  onClick={() => {
-                    // Picking a brush adopts its natural size; the active tool keeps using it.
-                    updateSettings({ brushId: brush.id, brushSize: brush.size });
-                    onClose();
-                  }}
-                >
-                  <strong>{t(label.name)}</strong>
-                  <span>{t(label.hint)}</span>
-                </button>
-              );
-            })}
+          <div class="chips scroll" role="tablist" aria-label={t('brushes.categories')}>
+            {tabs.map((id) => (
+              <button key={id} class="chip" role="tab" aria-selected={tab === id} aria-pressed={tab === id} onClick={() => setTab(id)}>
+                {id === 'mine' ? t('brushes.mine', { count: num(s.customBrushes.length) }) : t(CATEGORY_LABELS[id])}
+              </button>
+            ))}
           </div>
+
+          <div class="brush-list" role="listbox" aria-label={t('brushes.title')}>
+            {tab === 'mine'
+              ? s.customBrushes.map((own) => item(own.def, own.name, null))
+              : BRUSH_PRESETS.filter((b) => brushCategory(b.id) === tab).map((b) => item(b, t(BRUSH_LABELS[b.id]!.name), t(BRUSH_LABELS[b.id]!.hint)))}
+            {tab === 'mine' && s.customBrushes.length === 0 && <p class="hint">{t('brushes.mine.empty')}</p>}
+          </div>
+
+          <div class="button-row">
+            <button class="btn primary" onClick={onClose}>
+              {t('brushes.use')}
+            </button>
+            <button
+              class="btn"
+              onClick={() => {
+                // Library brushes stay as they are; editing one works on a copy.
+                const id = currentIsCustom ? s.brushId : duplicateBrush(s.brushId);
+                onEdit(id);
+              }}
+            >
+              {t(currentIsCustom ? 'brushes.edit' : 'brushes.editCopy')}
+            </button>
+            {currentIsCustom && (
+              <button class="btn danger" onClick={() => deleteCustomBrush(s.brushId)}>
+                {t('brushes.delete')}
+              </button>
+            )}
+          </div>
+          <p class="hint">{t('brushes.edit.hint')}</p>
 
           <div class="row">
             <span class="row-label">{t('brushes.stabilizer')}</span>

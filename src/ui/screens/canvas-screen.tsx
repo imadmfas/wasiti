@@ -6,7 +6,6 @@ import { createSession, type SaveState, type Session } from '../../app/session';
 import { createFloodService } from '../../app/flood-service';
 import { Painter, type PainterState, type StrokeTarget } from '../../app/painter';
 import { placeOnDocument, prepareTextFont, rasterizeText } from '../../app/text-raster';
-import { findBrush } from '../../core/brush/presets';
 import { brushAssets } from '../../core/brush/shapes';
 import type { Rgb, ToolMode } from '../../core/brush/types';
 import { pushRecent, rgbToHex, sameColor } from '../../core/color/convert';
@@ -39,7 +38,9 @@ import { Icon, type IconName } from '../components/icon';
 import { TransformOverlay } from '../components/transform-overlay';
 import { VSlider } from '../components/vslider';
 import { AssistPanel } from '../panels/assist-panel';
-import { BrushPanel, brushName } from '../panels/brush-panel';
+import { brushById, brushTitle } from '../brushes';
+import { BrushEditor } from '../panels/brush-editor';
+import { BrushPanel } from '../panels/brush-panel';
 import { ColorPanel } from '../panels/color-panel';
 import { FilePanel } from '../panels/file-panel';
 import { LayersPanel } from '../panels/layers-panel';
@@ -88,7 +89,7 @@ const SHAPE_TOAST: Record<Shape['kind'], MessageKey> = {
 
 const isBrushTool = (tool: AppTool): tool is ToolMode => tool === 'paint' || tool === 'erase' || tool === 'smudge';
 
-type Panel = 'settings' | 'brushes' | 'color' | 'clear' | 'assist' | 'file' | null;
+type Panel = 'settings' | 'brushes' | 'brushEdit' | 'color' | 'clear' | 'assist' | 'file' | null;
 
 /** Shape being dragged out on the canvas, in document coordinates. */
 type DragShape =
@@ -368,7 +369,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
           surface: target.surface,
           alphaLock: target.alphaLock,
           onMask: target.onMask,
-          brush: findBrush(cfg.brushId),
+          brush: brushById(cfg.brushId),
           tool,
           size: cfg.brushSize,
           opacity: cfg.brushOpacity,
@@ -858,7 +859,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
                 title={t('tool.brushList')}
                 onClick={() => setPanel('brushes')}
               >
-                <span>{brushName(s.brushId)}</span>
+                <span>{brushTitle(s.brushId)}</span>
                 <Icon name="chevron" />
               </button>
               <button
@@ -925,7 +926,8 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
           onClose={() => setPanel(null)}
         />
       )}
-      {panel === 'brushes' && <BrushPanel onClose={() => setPanel(null)} />}
+      {panel === 'brushes' && <BrushPanel onClose={() => setPanel(null)} onEdit={() => setPanel('brushEdit')} />}
+      {panel === 'brushEdit' && <BrushEditor id={s.brushId} onClose={() => setPanel('brushes')} />}
       {panel === 'color' && <ColorPanel onClose={() => setPanel(null)} />}
       {panel === 'file' && painter && painterState && sessionRef.current && (
         <FilePanel
