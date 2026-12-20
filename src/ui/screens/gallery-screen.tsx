@@ -7,6 +7,7 @@ import { canvasPresets, layersAvailable, MAX_CANVAS_SIDE, MIN_CANVAS_SIDE, type 
 import { unzip, zip, type ZipEntry } from '../../core/format/zip';
 import { num, t, type MessageKey } from '../../i18n';
 import { maxCanvasSide } from '../../platform/env';
+import { onBack } from '../../platform/native';
 import { requestPersistence, storageStatus, type StorageStatus } from '../../storage/files';
 import {
   createArt,
@@ -218,6 +219,17 @@ export function GalleryScreen(): JSX.Element {
     });
     return () => window.clearTimeout(toastTimer.current);
   }, []);
+
+  // The device's back button closes an open dialog; with none open the app goes to the background.
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (creating) setCreating(false);
+    else if (menuFor) setMenuFor(null);
+    else if (deleting) setDeleting(null);
+    else return false;
+    return true;
+  };
+  useEffect(() => onBack(() => backRef.current()), []);
 
   const open = (id: string): void => {
     location.hash = `#/art/${id}`;

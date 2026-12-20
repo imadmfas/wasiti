@@ -25,6 +25,7 @@ import {
 import { num, t, type MessageKey } from '../../i18n';
 import { CanvasInput, type RawSample } from '../../input/canvas-input';
 import { isIOS, isStandalone } from '../../platform/env';
+import { isNative, onBack } from '../../platform/native';
 import { createRenderer } from '../../render/create';
 import { premultiply, unpremultiply } from '../../core/export/pixels';
 import { createDeflateCodec } from '../../storage/deflate';
@@ -701,9 +702,22 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
     location.hash = '#/';
   };
 
+  // The device's back button closes whatever is open, then leaves for the gallery.
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (textAt) setTextAt(null);
+    else if (panel === 'brushEdit') setPanel('brushes');
+    else if (panel) setPanel(null);
+    else if (showLayers) setShowLayers(false);
+    else if (painterState?.transform) painterRef.current?.cancelTransform();
+    else void goGallery();
+    return true;
+  };
+  useEffect(() => onBack(() => backRef.current()), []);
+
   const painter = painterRef.current;
   const transform = painterState?.transform ?? null;
-  const showInstallHint = isIOS && !isStandalone() && !s.installHintDismissed;
+  const showInstallHint = isIOS && !isNative && !isStandalone() && !s.installHintDismissed;
   const barButton = (icon: IconName, label: MessageKey, onClick: () => void, disabled = false): JSX.Element => (
     <button class="icon-btn" aria-label={t(label)} title={t(label)} disabled={disabled} onClick={onClick}>
       <Icon name={icon} />

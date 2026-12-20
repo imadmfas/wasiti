@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import { listenForBack } from '../platform/native';
 import { settings } from '../storage/settings';
 import { CanvasScreen } from './screens/canvas-screen';
 import { GalleryScreen } from './screens/gallery-screen';
@@ -31,6 +32,8 @@ export function App(): JSX.Element {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+
+  useEffect(() => listenForBack(), []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;

@@ -2,6 +2,7 @@ import { overWhite, unpremultiply } from '../core/export/pixels';
 import { writePsd, type PsdGroup, type PsdLayer, type PsdMask, type PsdPixels } from '../core/export/psd';
 import { maskSurface, type DocState, type LayerNode } from '../core/document/model';
 import type { TileStore } from '../core/tiles/tile-store';
+import { isNative, saveAndShare } from '../platform/native';
 import type { Painter } from './painter';
 import { canvasBlob, pixelsCanvas, scaledCanvas, toStraight } from './picture';
 
@@ -93,10 +94,12 @@ export function fileName(name: string, extension: string): string {
 }
 
 /**
- * Hands a finished file to the person: the system share sheet on iOS (where
- * downloads from an installed web app are unreliable), a download elsewhere.
+ * Hands a finished file to the person: saved and offered through the share
+ * sheet in the native app, the system share sheet on iOS (where downloads
+ * from an installed web app are unreliable), a download elsewhere.
  */
 export async function deliver(blob: Blob, name: string): Promise<void> {
+  if (isNative) return saveAndShare(blob, name);
   const file = new File([blob], name, { type: blob.type });
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (ios && navigator.canShare?.({ files: [file] })) {

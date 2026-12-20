@@ -11,3 +11,18 @@ npm run build    # type-check and production build into dist/
 ```
 
 Append `?renderer=2d` to the URL to force the Canvas 2D fallback.
+
+## تطبيق أندرويد
+
+المشروع ملفوف بـ Capacitor في مجلد `android`. كل رفع إلى `main` يبني ملف APK تجريبيًّا عبر GitHub Actions (سير العمل «Build Android test APK») ويحفظه مرفقًا بالتشغيل باسم `mirsam-test-apk`.
+
+للبناء محليًّا (يلزم JDK 21 وAndroid SDK):
+
+```
+npm ci
+npm run build
+npx cap sync android
+cd android && ./gradlew assembleDebug
+```
+
+الملف التجريبي موقَّع بمفتاح debug المحفوظ في المستودع (`android/app/debug.keystore`) ليُثبَّت كل إصدار فوق سابقه. هذا المفتاح للتجربة فقط، والنشر في المتجر يحتاج مفتاح توقيع خاصًّا لا يُحفظ في المستودع.

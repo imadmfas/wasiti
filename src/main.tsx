@@ -1,6 +1,7 @@
 import { render } from 'preact';
 import { registerSW } from 'virtual:pwa-register';
 import { locale } from './i18n';
+import { isNative } from './platform/native';
 import { initSettings } from './storage/settings';
 import { App } from './ui/app';
 import './styles.css';
@@ -16,4 +17,5 @@ void initSettings().then(() => {
   if (root) render(<App />, root);
 });
 
-if (import.meta.env.PROD) registerSW({ immediate: true });
+// Inside the native shell the files ship with the app; a service worker would only get in the way.
+if (import.meta.env.PROD && !isNative) registerSW({ immediate: true });
