@@ -67,6 +67,16 @@ describe('viewport', () => {
     expect(centre.y).toBeCloseTo(300);
   });
 
+  it('keeps the document clear of per-side insets', () => {
+    const v = fitView(1000, 1000, 400, 800, { top: 60, right: 10, bottom: 70, left: 66 });
+    const topLeft = docToScreen(v, 0, 0);
+    const bottomRight = docToScreen(v, 1000, 1000);
+    expect(topLeft.x).toBeGreaterThanOrEqual(66 - 1e-9);
+    expect(bottomRight.x).toBeLessThanOrEqual(390 + 1e-9);
+    expect(topLeft.y).toBeGreaterThanOrEqual(60 - 1e-9);
+    expect(bottomRight.y).toBeLessThanOrEqual(730 + 1e-9);
+  });
+
   it('reports rotation in normalised degrees', () => {
     expect(rotationDegrees({ ...view, rotation: Math.PI * 1.5 })).toBe(-90);
     expect(rotationDegrees({ ...view, rotation: -Math.PI * 2 })).toBe(0);

@@ -3,8 +3,7 @@ import { StrokeSmoother } from '../src/core/brush/smoothing';
 import { DEFAULT_PREDICT, predictPoints } from '../src/core/brush/predict';
 import { lerpAngle, tiltFromEvent } from '../src/core/math/tilt';
 import type { StrokeSample } from '../src/core/brush/types';
-
-const pt = (x: number, y: number): StrokeSample => ({ x, y, pressure: 0.5, tilt: 0, azimuth: 0, t: 0 });
+import { sample as pt } from './helpers';
 
 function run(points: StrokeSample[]): StrokeSample[] {
   const s = new StrokeSmoother(2);

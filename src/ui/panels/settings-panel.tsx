@@ -1,6 +1,8 @@
 import type { JSX } from 'preact';
+import type { CurvePoint } from '../../core/math/curve';
 import { num, t, type MessageKey } from '../../i18n';
-import { settings, updateSettings, type Settings } from '../../storage/settings';
+import { LINEAR_PRESSURE, settings, updateSettings, type Settings } from '../../storage/settings';
+import { CurveEditor } from '../components/curve-editor';
 import { Scrim } from '../components/dialog';
 import { Icon } from '../components/icon';
 
@@ -24,6 +26,19 @@ function Toggle(props: { setting: BooleanKey; label: MessageKey; hint?: MessageK
     </>
   );
 }
+
+/** Pressure curve presets: the two inner control points are raised or lowered. */
+const curvePreset = (lift: number): CurvePoint[] =>
+  LINEAR_PRESSURE.map((p, i) => (i === 1 || i === 2 ? { x: p.x, y: Math.min(1, Math.max(0, p.y + lift)) } : { ...p }));
+
+const CURVE_PRESETS: Array<{ label: MessageKey; points: () => CurvePoint[] }> = [
+  { label: 'settings.pressureCurve.firm', points: () => curvePreset(-0.2) },
+  { label: 'settings.pressureCurve.linear', points: () => curvePreset(0) },
+  { label: 'settings.pressureCurve.soft', points: () => curvePreset(0.2) },
+];
+
+const sameCurve = (a: CurvePoint[], b: CurvePoint[]): boolean =>
+  a.length === b.length && a.every((p, i) => Math.abs(p.x - b[i]!.x) < 1e-3 && Math.abs(p.y - b[i]!.y) < 1e-3);
 
 interface Props {
   rendererKind: 'webgl2' | 'canvas2d';
@@ -49,42 +64,46 @@ export function SettingsPanel(props: Props): JSX.Element {
           <Toggle setting="prediction" label="settings.prediction" hint="settings.prediction.hint" />
 
           <div class="row">
-            <span class="row-label">{t('settings.pressureSoftness')}</span>
+            <span class="row-label">{t('settings.pressureCurve')}</span>
           </div>
-          <div class="range-row">
-            <span>{t('settings.pressureSoftness.firm')}</span>
-            <input
-              type="range"
-              min={-1}
-              max={1}
-              step={0.05}
-              value={s.pressureSoftness}
-              aria-label={t('settings.pressureSoftness')}
-              onInput={(e) => updateSettings({ pressureSoftness: Number(e.currentTarget.value) })}
-            />
-            <span>{t('settings.pressureSoftness.soft')}</span>
+          <CurveEditor
+            points={s.pressureCurve}
+            onChange={(pressureCurve) => updateSettings({ pressureCurve })}
+            pointLabel={(index) => t('settings.pressureCurve.point', { index })}
+          />
+          <div class="segmented wide">
+            {CURVE_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                aria-pressed={sameCurve(s.pressureCurve, preset.points())}
+                onClick={() => updateSettings({ pressureCurve: preset.points() })}
+              >
+                {t(preset.label)}
+              </button>
+            ))}
           </div>
-          <p class="hint">{t('settings.pressureSoftness.hint')}</p>
+          <p class="hint">{t('settings.pressureCurve.hint')}</p>
 
           <div class="row">
             <span class="row-label">{t('settings.defaultPressure')}</span>
             <span class="value ltr">{t('unit.percent', { value: num(s.defaultPressure * 100) })}</span>
           </div>
-          <div class="range-row" style={{ gridTemplateColumns: '1fr' }}>
-            <input
-              type="range"
-              min={0.1}
-              max={1}
-              step={0.05}
-              value={s.defaultPressure}
-              aria-label={t('settings.defaultPressure')}
-              onInput={(e) => updateSettings({ defaultPressure: Number(e.currentTarget.value) })}
-            />
-          </div>
+          <input
+            class="range"
+            type="range"
+            min={0.1}
+            max={1}
+            step={0.05}
+            value={s.defaultPressure}
+            aria-label={t('settings.defaultPressure')}
+            onInput={(e) => updateSettings({ defaultPressure: Number(e.currentTarget.value) })}
+          />
           <p class="hint">{t('settings.defaultPressure.hint')}</p>
 
           <h3 class="section-title">{t('settings.section.gestures')}</h3>
           <p class="hint">{t('settings.gestures.always')}</p>
+          <Toggle setting="twoFingerTapUndo" label="settings.twoFingerTap" />
+          <Toggle setting="threeFingerTapRedo" label="settings.threeFingerTap" hint="settings.multiTap.hint" />
           <Toggle setting="fourFingerTapHidesUi" label="settings.fourFingerTap" hint="settings.fourFingerTap.hint" />
 
           <h3 class="section-title">{t('settings.section.interface')}</h3>
@@ -111,6 +130,12 @@ export function SettingsPanel(props: Props): JSX.Element {
               <span class="ltr">{t('common.size', { width: props.docWidth, height: props.docHeight })}</span>{' '}
               {t('unit.pixels')}
             </span>
+          </div>
+          <div class="row">
+            <span class="row-label">{t('settings.diagnostics')}</span>
+            <a class="btn link" href="#/diagnostics">
+              {t('settings.diagnostics.open')}
+            </a>
           </div>
         </div>
       </div>

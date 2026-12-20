@@ -1,15 +1,29 @@
-import type { Stamp } from '../core/brush/types';
+import type { BrushAssets } from '../core/brush/shapes';
+import type { GrainId, ShapeId, Stamp } from '../core/brush/types';
 import type { ViewTransform } from '../core/view/viewport';
 
-export type Rgb = readonly [number, number, number];
+export type { Rgb } from '../core/brush/types';
+import type { Rgb } from '../core/brush/types';
 
 export interface StrokeStyle {
-  /** Linear 0..1 colour components. */
-  color: Rgb;
+  /** `erase` removes paint where the stroke lands instead of adding it. */
+  mode: 'paint' | 'erase';
   /** Opacity cap for the whole stroke, 0..1. */
   opacity: number;
-  /** Dab edge hardness, 0..1. */
+  shape: ShapeId;
+  /** Edge hardness of the round shape, 0..1. */
   hardness: number;
+  grain: GrainId;
+  /** Document pixels per grain texture repeat. */
+  grainScale: number;
+  grainStrength: number;
+}
+
+export interface RendererInit {
+  docWidth: number;
+  docHeight: number;
+  tileSize: number;
+  assets: BrushAssets;
 }
 
 /**
@@ -23,6 +37,8 @@ export interface Renderer {
   readonly desynchronized: boolean;
   readonly docWidth: number;
   readonly docHeight: number;
+  /** Whether tile bytes hold premultiplied colour. */
+  readonly premultipliedTiles: boolean;
 
   /** Resizes the on-screen surface; sizes are CSS pixels. */
   resize(cssWidth: number, cssHeight: number, dpr: number): void;
@@ -40,10 +56,19 @@ export interface Renderer {
   /** Erases the whole layer. */
   clearDocument(): void;
 
+  /**
+   * Reads the layer's pixels for the given tiles as they are at the moment
+   * of the call. Resolves later without blocking drawing; results of
+   * successive calls resolve in call order.
+   */
+  readTiles(indices: readonly number[]): Promise<Map<number, Uint8Array>>;
+  /** Overwrites one tile of the layer; null clears it. */
+  writeTile(index: number, pixels: Uint8Array | null): void;
+
   /** Draws the frame. `background` is the colour around the paper. */
   render(view: ViewTransform, background: Rgb): void;
 
-  /** Registers a callback fired when the backend lost and rebuilt its surface (the drawing is gone). */
+  /** Registers a callback fired after the backend lost and rebuilt its surface; the layer is empty again. */
   onContextRestored(cb: () => void): void;
 
   dispose(): void;

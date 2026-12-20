@@ -1,23 +1,29 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { DEFAULT_BRUSH } from '../../core/brush/dynamics';
-import { clamp, softnessCurve } from '../../core/math/curve';
+import { Painter, type PainterState } from '../../app/painter';
+import { findBrush } from '../../core/brush/presets';
+import { brushAssets } from '../../core/brush/shapes';
+import type { Rgb, ToolMode } from '../../core/brush/types';
+import { clamp, monotoneCurve } from '../../core/math/curve';
+import { TILE_SIZE } from '../../core/tiles/tile-grid';
 import { fitView, rotationDegrees, type ViewTransform } from '../../core/view/viewport';
 import { num, t, type MessageKey } from '../../i18n';
 import { CanvasInput } from '../../input/canvas-input';
 import { isIOS, isStandalone } from '../../platform/env';
 import { createRenderer } from '../../render/create';
-import type { Renderer, Rgb } from '../../render/renderer';
+import { createDeflateCodec } from '../../storage/deflate';
 import { settings, updateSettings } from '../../storage/settings';
 import { BrushStroke } from '../../tools/brush-stroke';
 import { ConfirmDialog } from '../components/dialog';
-import { Icon } from '../components/icon';
+import { Icon, type IconName } from '../components/icon';
 import { VSlider } from '../components/vslider';
+import { cssColor, paletteColor } from '../palette';
+import { BrushPanel, brushName } from '../panels/brush-panel';
+import { ColorPanel } from '../panels/color-panel';
 import { SettingsPanel } from '../panels/settings-panel';
 
 /** Default document size; canvas presets arrive with the gallery. */
 const DOC_SIZE = 2048;
-const INK: Rgb = [0.09, 0.09, 0.11];
 const BACKGROUND: Record<'dark' | 'light', Rgb> = {
   dark: [0.086, 0.09, 0.106],
   light: [0.835, 0.843, 0.859],
@@ -28,20 +34,30 @@ const MAX_BRUSH = 240;
 const sizeToPosition = (v: number): number => Math.log(v / MIN_BRUSH) / Math.log(MAX_BRUSH / MIN_BRUSH);
 const positionToSize = (p: number): number => MIN_BRUSH * Math.pow(MAX_BRUSH / MIN_BRUSH, p);
 
+const TOOLS: ReadonlyArray<{ mode: ToolMode; icon: IconName; label: MessageKey }> = [
+  { mode: 'paint', icon: 'brush', label: 'tool.paint' },
+  { mode: 'erase', icon: 'eraser', label: 'tool.erase' },
+  { mode: 'smudge', icon: 'smudge', label: 'tool.smudge' },
+];
+
+type Panel = 'settings' | 'brushes' | 'color' | 'clear' | null;
+
 export function CanvasScreen(): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
-  const rendererRef = useRef<Renderer | null>(null);
+  const painterRef = useRef<Painter | null>(null);
   const viewRef = useRef<ViewTransform>({ tx: 0, ty: 0, scale: 1, rotation: 0 });
   const dirtyRef = useRef(true);
   const inputRef = useRef<CanvasInput | null>(null);
   const fitRef = useRef<() => void>(() => {});
+  const strokeActiveRef = useRef(false);
   const uiHiddenRef = useRef(false);
+  const historyRef = useRef<PainterState>({ canUndo: false, canRedo: false });
 
   const [rendererKind, setRendererKind] = useState<'webgl2' | 'canvas2d'>('webgl2');
   const [viewStatus, setViewStatus] = useState({ zoom: 100, angle: 0 });
+  const [history, setHistory] = useState<PainterState>({ canUndo: false, canRedo: false });
   const [uiHidden, setUiHidden] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [panel, setPanel] = useState<Panel>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number>(0);
 
@@ -64,24 +80,42 @@ export function CanvasScreen(): JSX.Element {
     }
   };
 
-  // Renderer, input and frame loop live for the lifetime of the screen.
+  const undo = (): void => {
+    if (strokeActiveRef.current) return;
+    if (!historyRef.current.canUndo) showToast('toast.undoLimit');
+    painterRef.current?.undo();
+  };
+  const redo = (): void => {
+    if (!strokeActiveRef.current) painterRef.current?.redo();
+  };
+
+  // Renderer, painter, input and frame loop live for the lifetime of the screen.
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const forced = new URLSearchParams(location.search).get('renderer') === '2d' ? 'canvas2d' : 'auto';
-    const { renderer } = createRenderer(
+    const renderer = createRenderer(
       () => host.appendChild(document.createElement('canvas')),
-      DOC_SIZE,
-      DOC_SIZE,
+      { docWidth: DOC_SIZE, docHeight: DOC_SIZE, tileSize: TILE_SIZE, assets: brushAssets() },
       forced,
     );
-    rendererRef.current = renderer;
+    const painter = new Painter(
+      renderer,
+      TILE_SIZE,
+      createDeflateCodec(),
+      (state) => {
+        historyRef.current = state;
+        setHistory((prev) => (prev.canUndo === state.canUndo && prev.canRedo === state.canRedo ? prev : state));
+      },
+      () => {
+        dirtyRef.current = true;
+      },
+    );
+    painterRef.current = painter;
     setRendererKind(renderer.kind);
     if (renderer.kind === 'canvas2d') showToast('toast.limitedRenderer');
-    renderer.onContextRestored(() => {
-      dirtyRef.current = true;
-      showToast('toast.contextRestored');
-    });
+    // The GPU surface can be taken away at any time; repaint it from the CPU copy.
+    renderer.onContextRestored(() => painter.restoreSurface());
 
     const publishView = (): void => {
       const v = viewRef.current;
@@ -96,7 +130,14 @@ export function CanvasScreen(): JSX.Element {
       dirtyRef.current = true;
       publishView();
     };
-    const fit = (): void => setView(fitView(DOC_SIZE, DOC_SIZE, host.clientWidth, host.clientHeight));
+    const fit = (): void => {
+      // Leave room for the bars and the side sliders unless the interface is hidden.
+      const slider = settings.value.leftHanded ? 'right' : 'left';
+      const insets = uiHiddenRef.current
+        ? 16
+        : { top: 64, bottom: 68, left: slider === 'left' ? 66 : 12, right: slider === 'right' ? 66 : 12 };
+      setView(fitView(DOC_SIZE, DOC_SIZE, host.clientWidth, host.clientHeight, insets));
+    };
     fitRef.current = fit;
 
     let fitted = false;
@@ -122,18 +163,26 @@ export function CanvasScreen(): JSX.Element {
         getView: () => viewRef.current,
         setView,
         strokeStart: (sample) => {
+          if (painter.blocked) return;
           const cfg = settings.value;
           stroke = new BrushStroke(
             renderer,
+            painter.grid,
             viewRef.current,
             {
-              brush: { ...DEFAULT_BRUSH, size: cfg.brushSize, opacity: cfg.brushOpacity },
-              color: INK,
-              pressure: { curve: softnessCurve(cfg.pressureSoftness), defaultPressure: cfg.defaultPressure },
+              brush: findBrush(cfg.brushId),
+              tool: cfg.tool,
+              size: cfg.brushSize,
+              opacity: cfg.brushOpacity,
+              color: paletteColor(cfg.colorIndex),
+              pressure: { curve: monotoneCurve(cfg.pressureCurve), defaultPressure: cfg.defaultPressure },
               prediction: cfg.prediction,
+              stabilizer: cfg.stabilizer,
             },
+            painter.sampleCanvas,
             sample,
           );
+          strokeActiveRef.current = true;
           dirtyRef.current = true;
         },
         strokeMove: (samples, predicted) => {
@@ -141,17 +190,22 @@ export function CanvasScreen(): JSX.Element {
           dirtyRef.current = true;
         },
         strokeEnd: () => {
-          stroke?.end();
+          if (stroke) painter.commitStroke(stroke.end());
           stroke = null;
+          strokeActiveRef.current = false;
           dirtyRef.current = true;
         },
         strokeCancel: () => {
           stroke?.cancel();
           stroke = null;
+          strokeActiveRef.current = false;
           dirtyRef.current = true;
         },
         multiTap: (fingers) => {
-          if (fingers === 4 && settings.value.fourFingerTapHidesUi) setHidden(!uiHiddenRef.current);
+          const cfg = settings.value;
+          if (fingers === 2 && cfg.twoFingerTapUndo) undo();
+          else if (fingers === 3 && cfg.threeFingerTapRedo) redo();
+          else if (fingers === 4 && cfg.fourFingerTapHidesUi) setHidden(!uiHiddenRef.current);
         },
         penDetected: () => {
           if (!settings.value.drawWithFinger) showToast('toast.penDetected');
@@ -177,7 +231,7 @@ export function CanvasScreen(): JSX.Element {
       input.dispose();
       renderer.dispose();
       host.replaceChildren();
-      rendererRef.current = null;
+      painterRef.current = null;
       inputRef.current = null;
       window.clearTimeout(toastTimer.current);
     };
@@ -196,14 +250,32 @@ export function CanvasScreen(): JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.getAttribute('role') === 'slider')) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (e.metaKey || e.ctrlKey) {
+        if (key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) redo();
+          else undo();
+        } else if (key === 'y') {
+          e.preventDefault();
+          redo();
+        }
+        return;
+      }
+      if (e.altKey) return;
       if (e.key === 'Tab') {
         e.preventDefault();
         setHidden(!uiHiddenRef.current);
-      } else if (e.key === '0') {
+      } else if (key === '0') {
         fitRef.current();
-      } else if (e.key === '[' || e.key === ']') {
-        const p = sizeToPosition(settings.value.brushSize) + (e.key === ']' ? 0.04 : -0.04);
+      } else if (key === 'b') {
+        updateSettings({ tool: 'paint' });
+      } else if (key === 'e') {
+        updateSettings({ tool: 'erase' });
+      } else if (key === 's') {
+        updateSettings({ tool: 'smudge' });
+      } else if (key === '[' || key === ']') {
+        const p = sizeToPosition(settings.value.brushSize) + (key === ']' ? 0.04 : -0.04);
         updateSettings({ brushSize: positionToSize(clamp(p, 0, 1)) });
       }
     };
@@ -212,12 +284,16 @@ export function CanvasScreen(): JSX.Element {
   }, []);
 
   const clearCanvas = (): void => {
-    rendererRef.current?.clearDocument();
-    dirtyRef.current = true;
-    setConfirmClear(false);
+    painterRef.current?.clear();
+    setPanel(null);
   };
 
   const showInstallHint = isIOS && !isStandalone() && !s.installHintDismissed;
+  const barButton = (icon: IconName, label: MessageKey, onClick: () => void, disabled = false): JSX.Element => (
+    <button class="icon-btn" aria-label={t(label)} title={t(label)} disabled={disabled} onClick={onClick}>
+      <Icon name={icon} />
+    </button>
+  );
 
   return (
     <div class="canvas-screen">
@@ -226,17 +302,9 @@ export function CanvasScreen(): JSX.Element {
       {!uiHidden && (
         <>
           <nav class="topbar" aria-label={t('app.name')}>
-            <a class="icon-btn" href="#/diagnostics" aria-label={t('bar.diagnostics')} title={t('bar.diagnostics')}>
-              <Icon name="diagnostics" />
-            </a>
-            <button
-              class="icon-btn"
-              aria-label={t('bar.settings')}
-              title={t('bar.settings')}
-              onClick={() => setShowSettings(true)}
-            >
-              <Icon name="settings" />
-            </button>
+            {barButton('undo', 'bar.undo', undo, !history.canUndo)}
+            {barButton('redo', 'bar.redo', redo, !history.canRedo)}
+            <span class="bar-sep" />
             <span
               class="view-status ltr"
               role="status"
@@ -244,30 +312,10 @@ export function CanvasScreen(): JSX.Element {
             >
               {t('bar.viewShort', { zoom: viewStatus.zoom, angle: viewStatus.angle })}
             </span>
-            <button
-              class="icon-btn"
-              aria-label={t('bar.fitView')}
-              title={t('bar.fitView')}
-              onClick={() => fitRef.current()}
-            >
-              <Icon name="fit" />
-            </button>
-            <button
-              class="icon-btn"
-              aria-label={t('bar.clear')}
-              title={t('bar.clear')}
-              onClick={() => setConfirmClear(true)}
-            >
-              <Icon name="clear" />
-            </button>
-            <button
-              class="icon-btn"
-              aria-label={t('bar.hideUi')}
-              title={t('bar.hideUi')}
-              onClick={() => setHidden(true)}
-            >
-              <Icon name="hide" />
-            </button>
+            {barButton('fit', 'bar.fitView', () => fitRef.current())}
+            {barButton('clear', 'bar.clear', () => setPanel('clear'))}
+            {barButton('settings', 'bar.settings', () => setPanel('settings'))}
+            {barButton('hide', 'bar.hideUi', () => setHidden(true))}
           </nav>
 
           <div class={`side-sliders ${s.leftHanded ? 'right' : ''}`}>
@@ -292,6 +340,34 @@ export function CanvasScreen(): JSX.Element {
               onChange={(v) => updateSettings({ brushOpacity: v })}
             />
           </div>
+
+          <nav class="toolbar" aria-label={t('tool.paint')}>
+            {TOOLS.map((tool) => (
+              <button
+                key={tool.mode}
+                class="icon-btn"
+                aria-label={t(tool.label)}
+                title={t(tool.label)}
+                aria-pressed={s.tool === tool.mode}
+                onClick={() => updateSettings({ tool: tool.mode })}
+              >
+                <Icon name={tool.icon} />
+              </button>
+            ))}
+            <span class="bar-sep" />
+            <button
+              class="brush-btn"
+              aria-label={t('tool.brushList')}
+              title={t('tool.brushList')}
+              onClick={() => setPanel('brushes')}
+            >
+              <span>{brushName(s.brushId)}</span>
+              <Icon name="chevron" />
+            </button>
+            <button class="color-btn" aria-label={t('tool.color')} title={t('tool.color')} onClick={() => setPanel('color')}>
+              <i style={{ background: cssColor(paletteColor(s.colorIndex)) }} />
+            </button>
+          </nav>
         </>
       )}
 
@@ -322,16 +398,17 @@ export function CanvasScreen(): JSX.Element {
         </div>
       )}
 
-      {showSettings && (
+      {panel === 'settings' && (
         <SettingsPanel
           rendererKind={rendererKind}
           docWidth={DOC_SIZE}
           docHeight={DOC_SIZE}
-          onClose={() => setShowSettings(false)}
+          onClose={() => setPanel(null)}
         />
       )}
-
-      {confirmClear && (
+      {panel === 'brushes' && <BrushPanel onClose={() => setPanel(null)} />}
+      {panel === 'color' && <ColorPanel onClose={() => setPanel(null)} />}
+      {panel === 'clear' && (
         <ConfirmDialog
           title={t('clear.title')}
           body={t('clear.body')}
@@ -339,7 +416,7 @@ export function CanvasScreen(): JSX.Element {
           cancelLabel={t('common.cancel')}
           danger
           onConfirm={clearCanvas}
-          onCancel={() => setConfirmClear(false)}
+          onCancel={() => setPanel(null)}
         />
       )}
     </div>

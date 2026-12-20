@@ -80,12 +80,35 @@ export function rotateAt(v: ViewTransform, screen: Point, dAngle: number): ViewT
   return anchored(v.scale, v.rotation + dAngle, doc, screen);
 }
 
-/** Centres the whole document in the viewport, unrotated, with a margin. */
-export function fitView(docW: number, docH: number, viewW: number, viewH: number, margin = 24): ViewTransform {
-  const availW = Math.max(1, viewW - margin * 2);
-  const availH = Math.max(1, viewH - margin * 2);
+export interface Insets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/**
+ * Centres the whole document, unrotated, in the part of the viewport left
+ * free by `margin`: one number for all sides, or per-side insets (used to
+ * keep the paper clear of the toolbars).
+ */
+export function fitView(
+  docW: number,
+  docH: number,
+  viewW: number,
+  viewH: number,
+  margin: number | Insets = 24,
+): ViewTransform {
+  const m = typeof margin === 'number' ? { top: margin, right: margin, bottom: margin, left: margin } : margin;
+  const availW = Math.max(1, viewW - m.left - m.right);
+  const availH = Math.max(1, viewH - m.top - m.bottom);
   const scale = clamp(Math.min(availW / docW, availH / docH), MIN_SCALE, MAX_SCALE);
-  return { scale, rotation: 0, tx: (viewW - docW * scale) / 2, ty: (viewH - docH * scale) / 2 };
+  return {
+    scale,
+    rotation: 0,
+    tx: m.left + (availW - docW * scale) / 2,
+    ty: m.top + (availH - docH * scale) / 2,
+  };
 }
 
 /** Rotation in whole degrees, normalised to (-180, 180]. */

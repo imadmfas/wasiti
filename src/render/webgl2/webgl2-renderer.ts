@@ -1,9 +1,11 @@
+import { GRAIN_SIZE, SHAPE_SIZE, TEXTURE_GRAINS, TEXTURE_SHAPES } from '../../core/brush/shapes';
 import type { Stamp } from '../../core/brush/types';
+import { extractTile, TileGrid } from '../../core/tiles/tile-grid';
 import type { ViewTransform } from '../../core/view/viewport';
-import type { Renderer, Rgb, StrokeStyle } from '../renderer';
+import type { Renderer, RendererInit, Rgb, StrokeStyle } from '../renderer';
 import { MERGE_FS, QUAD_VS, STAMP_FS, STAMP_VS, VIEW_FS, VIEW_VS } from './shaders';
 
-const FLOATS_PER_STAMP = 6;
+const FLOATS_PER_STAMP = 9;
 const MAX_BATCH = 4096;
 
 interface Target {
@@ -42,11 +44,13 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram 
 
 export class WebGL2Renderer implements Renderer {
   readonly kind = 'webgl2' as const;
+  readonly premultipliedTiles = true;
   readonly docWidth: number;
   readonly docHeight: number;
   desynchronized = false;
 
   private readonly gl: WebGL2RenderingContext;
+  private readonly grid: TileGrid;
   private cssWidth = 1;
   private cssHeight = 1;
 
@@ -57,16 +61,28 @@ export class WebGL2Renderer implements Renderer {
   private quadVao!: WebGLVertexArrayObject;
   private instanceBuffer!: WebGLBuffer;
   private cornerBuffer!: WebGLBuffer;
+  private shapeTexture!: WebGLTexture;
+  private grainTextures: WebGLTexture[] = [];
   private readonly instanceData = new Float32Array(MAX_BATCH * FLOATS_PER_STAMP);
+  private readonly blankTile: Uint8Array;
 
   private layer!: Target;
   private stroke!: Target;
   private preview!: Target;
 
-  private style: StrokeStyle = { color: [0, 0, 0], opacity: 1, hardness: 0.8 };
+  private style: StrokeStyle = {
+    mode: 'paint',
+    opacity: 1,
+    shape: 'round',
+    hardness: 0.8,
+    grain: 'none',
+    grainScale: 256,
+    grainStrength: 0,
+  };
   private strokeActive = false;
   private previewDirty = false;
   private restoredCallback: (() => void) | null = null;
+  private disposed = false;
 
   private readonly onLost = (e: Event): void => {
     e.preventDefault();
@@ -79,8 +95,7 @@ export class WebGL2Renderer implements Renderer {
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
-    docWidth: number,
-    docHeight: number,
+    private readonly init: RendererInit,
   ) {
     const gl = canvas.getContext('webgl2', {
       alpha: false,
@@ -94,12 +109,14 @@ export class WebGL2Renderer implements Renderer {
     });
     if (!gl) throw new Error('WebGL2 unavailable');
     const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
-    if (docWidth > maxSize || docHeight > maxSize) {
-      throw new Error(`Document ${docWidth}x${docHeight} exceeds MAX_TEXTURE_SIZE ${maxSize}`);
+    if (init.docWidth > maxSize || init.docHeight > maxSize) {
+      throw new Error(`Document ${init.docWidth}x${init.docHeight} exceeds MAX_TEXTURE_SIZE ${maxSize}`);
     }
     this.gl = gl;
-    this.docWidth = docWidth;
-    this.docHeight = docHeight;
+    this.docWidth = init.docWidth;
+    this.docHeight = init.docHeight;
+    this.grid = new TileGrid(init.docWidth, init.docHeight, init.tileSize);
+    this.blankTile = new Uint8Array(init.tileSize * init.tileSize * 4);
     this.desynchronized = Boolean(
       (gl.getContextAttributes() as (WebGLContextAttributes & { desynchronized?: boolean }) | null)?.desynchronized,
     );
@@ -127,6 +144,45 @@ export class WebGL2Renderer implements Renderer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     return { texture, framebuffer };
+  }
+
+  private createBrushTextures(): void {
+    const gl = this.gl;
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+    const shapes = gl.createTexture();
+    if (!shapes) throw new Error('Failed to allocate shape texture');
+    this.shapeTexture = shapes;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, shapes);
+    const levels = Math.floor(Math.log2(SHAPE_SIZE)) + 1;
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, gl.R8, SHAPE_SIZE, SHAPE_SIZE, TEXTURE_SHAPES.length);
+    TEXTURE_SHAPES.forEach((id, layer) => {
+      gl.texSubImage3D(
+        gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, SHAPE_SIZE, SHAPE_SIZE, 1, gl.RED, gl.UNSIGNED_BYTE,
+        this.init.assets.shapes[id],
+      );
+    });
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    this.grainTextures = TEXTURE_GRAINS.map((id) => {
+      const texture = gl.createTexture();
+      if (!texture) throw new Error('Failed to allocate grain texture');
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      const grainLevels = Math.floor(Math.log2(GRAIN_SIZE)) + 1;
+      gl.texStorage2D(gl.TEXTURE_2D, grainLevels, gl.R8, GRAIN_SIZE, GRAIN_SIZE);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GRAIN_SIZE, GRAIN_SIZE, gl.RED, gl.UNSIGNED_BYTE, this.init.assets.grains[id]);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      return texture;
+    });
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
   }
 
   private initResources(): void {
@@ -162,10 +218,9 @@ export class WebGL2Renderer implements Renderer {
     const stride = FLOATS_PER_STAMP * 4;
     const layout: Array<[number, number, number]> = [
       [1, 2, 0], // i_pos
-      [2, 1, 8], // i_size
-      [3, 1, 12], // i_angle
-      [4, 1, 16], // i_aspect
-      [5, 1, 20], // i_alpha
+      [2, 2, 8], // i_shape (size, roundness)
+      [3, 2, 16], // i_angleAlpha
+      [4, 3, 24], // i_color
     ];
     for (const [location, size, offset] of layout) {
       gl.enableVertexAttribArray(location);
@@ -174,6 +229,7 @@ export class WebGL2Renderer implements Renderer {
     }
     gl.bindVertexArray(null);
 
+    this.createBrushTextures();
     this.layer = this.createTarget();
     this.stroke = this.createTarget();
     this.preview = this.createTarget();
@@ -205,11 +261,24 @@ export class WebGL2Renderer implements Renderer {
   private drawStamps(target: Target, stamps: readonly Stamp[]): void {
     if (stamps.length === 0) return;
     const gl = this.gl;
+    const p = this.stampProgram;
+    const style = this.style;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, this.docWidth, this.docHeight);
-    gl.useProgram(this.stampProgram);
-    gl.uniform2f(gl.getUniformLocation(this.stampProgram, 'u_docSize'), this.docWidth, this.docHeight);
-    gl.uniform1f(gl.getUniformLocation(this.stampProgram, 'u_hardness'), this.style.hardness);
+    gl.useProgram(p);
+    gl.uniform2f(gl.getUniformLocation(p, 'u_docSize'), this.docWidth, this.docHeight);
+    gl.uniform1f(gl.getUniformLocation(p, 'u_hardness'), style.hardness);
+    const shapeLayer = style.shape === 'round' ? -1 : TEXTURE_SHAPES.indexOf(style.shape);
+    gl.uniform1i(gl.getUniformLocation(p, 'u_shape'), shapeLayer);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.shapeTexture);
+    gl.uniform1i(gl.getUniformLocation(p, 'u_shapes'), 0);
+    const grainIndex = style.grain === 'none' ? -1 : TEXTURE_GRAINS.indexOf(style.grain);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.grainTextures[Math.max(0, grainIndex)]!);
+    gl.uniform1i(gl.getUniformLocation(p, 'u_grain'), 1);
+    gl.uniform1f(gl.getUniformLocation(p, 'u_grainStrength'), grainIndex < 0 ? 0 : style.grainStrength);
+    gl.uniform1f(gl.getUniformLocation(p, 'u_grainScale'), Math.max(8, style.grainScale));
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(this.stampVao);
@@ -223,9 +292,12 @@ export class WebGL2Renderer implements Renderer {
         data[o] = s.x;
         data[o + 1] = s.y;
         data[o + 2] = s.size;
-        data[o + 3] = s.angle;
-        data[o + 4] = s.aspect;
+        data[o + 3] = s.roundness;
+        data[o + 4] = s.angle;
         data[o + 5] = s.alpha;
+        data[o + 6] = s.r;
+        data[o + 7] = s.g;
+        data[o + 8] = s.b;
       }
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, count * FLOATS_PER_STAMP);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
@@ -263,10 +335,11 @@ export class WebGL2Renderer implements Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.stroke.texture);
     gl.uniform1i(gl.getUniformLocation(this.mergeProgram, 'u_stroke'), 0);
-    gl.uniform3f(gl.getUniformLocation(this.mergeProgram, 'u_color'), ...this.style.color);
     gl.uniform1f(gl.getUniformLocation(this.mergeProgram, 'u_opacity'), this.style.opacity);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    // Erasing scales the layer by (1 - stroke alpha) and adds nothing.
+    if (this.style.mode === 'erase') gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+    else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
@@ -281,6 +354,71 @@ export class WebGL2Renderer implements Renderer {
   clearDocument(): void {
     this.strokeActive = false;
     this.clearTarget(this.layer);
+  }
+
+  readTiles(indices: readonly number[]): Promise<Map<number, Uint8Array>> {
+    const gl = this.gl;
+    const block = this.grid.bounds(indices);
+    if (!block || gl.isContextLost()) return Promise.resolve(new Map());
+    const byteLength = block.w * block.h * 4;
+    const buffer = gl.createBuffer();
+    if (!buffer) return Promise.reject(new Error('Failed to allocate read buffer'));
+
+    // The read is queued behind everything drawn so far and lands in a pixel
+    // buffer; we only map it once the GPU says it is done, so drawing never waits.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.layer.framebuffer);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
+    gl.readPixels(block.x, block.y, block.w, block.h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    if (!sync) {
+      gl.deleteBuffer(buffer);
+      return Promise.reject(new Error('fenceSync failed'));
+    }
+
+    return new Promise((resolve, reject) => {
+      const poll = (): void => {
+        if (this.disposed || gl.isContextLost()) {
+          gl.deleteSync(sync);
+          gl.deleteBuffer(buffer);
+          reject(new Error('Rendering context lost during readback'));
+          return;
+        }
+        const status = gl.clientWaitSync(sync, 0, 0);
+        if (status === gl.TIMEOUT_EXPIRED) {
+          setTimeout(poll, 4);
+          return;
+        }
+        gl.deleteSync(sync);
+        if (status === gl.WAIT_FAILED) {
+          gl.deleteBuffer(buffer);
+          reject(new Error('clientWaitSync failed'));
+          return;
+        }
+        const pixels = new Uint8Array(byteLength);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.deleteBuffer(buffer);
+        const out = new Map<number, Uint8Array>();
+        for (const index of indices) out.set(index, extractTile(pixels, block, this.grid.rect(index)));
+        resolve(out);
+      };
+      setTimeout(poll, 0);
+    });
+  }
+
+  writeTile(index: number, pixels: Uint8Array | null): void {
+    const gl = this.gl;
+    if (gl.isContextLost()) return;
+    const r = this.grid.rect(index);
+    gl.bindTexture(gl.TEXTURE_2D, this.layer.texture);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D, 0, r.x, r.y, r.w, r.h, gl.RGBA, gl.UNSIGNED_BYTE,
+      pixels ?? this.blankTile.subarray(0, r.w * r.h * 4),
+    );
   }
 
   render(view: ViewTransform, background: Rgb): void {
@@ -301,9 +439,9 @@ export class WebGL2Renderer implements Renderer {
       Math.cos(view.rotation) * view.scale,
       Math.sin(view.rotation) * view.scale,
     );
-    gl.uniform3f(gl.getUniformLocation(p, 'u_color'), ...this.style.color);
     gl.uniform1f(gl.getUniformLocation(p, 'u_opacity'), this.style.opacity);
-    gl.uniform1f(gl.getUniformLocation(p, 'u_strokeActive'), this.strokeActive ? 1 : 0);
+    const mode = !this.strokeActive ? 0 : this.style.mode === 'erase' ? 2 : 1;
+    gl.uniform1i(gl.getUniformLocation(p, 'u_strokeMode'), mode);
     const bind = (unit: number, name: string, texture: WebGLTexture): void => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -318,6 +456,7 @@ export class WebGL2Renderer implements Renderer {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.canvas.removeEventListener('webglcontextlost', this.onLost);
     this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
     const gl = this.gl;
@@ -325,6 +464,8 @@ export class WebGL2Renderer implements Renderer {
       gl.deleteTexture(t.texture);
       gl.deleteFramebuffer(t.framebuffer);
     }
+    gl.deleteTexture(this.shapeTexture);
+    for (const t of this.grainTextures) gl.deleteTexture(t);
     gl.deleteProgram(this.stampProgram);
     gl.deleteProgram(this.mergeProgram);
     gl.deleteProgram(this.viewProgram);

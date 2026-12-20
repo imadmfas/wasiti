@@ -1,6 +1,16 @@
 import { effect, signal } from '@preact/signals';
+import { DEFAULT_BRUSH_ID } from '../core/brush/presets';
+import type { ToolMode } from '../core/brush/types';
+import type { CurvePoint } from '../core/math/curve';
 import { systemReservesMultiFingerGestures } from '../platform/env';
 import { kvGet, kvSet } from './idb';
+
+export const LINEAR_PRESSURE: readonly CurvePoint[] = [
+  { x: 0, y: 0 },
+  { x: 1 / 3, y: 1 / 3 },
+  { x: 2 / 3, y: 2 / 3 },
+  { x: 1, y: 1 },
+];
 
 export interface Settings {
   theme: 'dark' | 'light';
@@ -8,14 +18,21 @@ export interface Settings {
   drawWithFinger: boolean;
   /** Temporary look-ahead stroke in front of the pen. */
   prediction: boolean;
-  /** -1 (firm hand) .. 1 (light hand). */
-  pressureSoftness: number;
+  /** Control points of the pressure response curve, sorted by x. */
+  pressureCurve: CurvePoint[];
   /** Pressure used for devices that report none. */
   defaultPressure: number;
-  /** Optional gesture; off by default where the OS reserves it. */
+  /** Global stroke stabiliser strength, 0..1. */
+  stabilizer: number;
+  twoFingerTapUndo: boolean;
+  /** Optional gestures; off by default where the OS reserves multi-finger gestures. */
+  threeFingerTapRedo: boolean;
   fourFingerTapHidesUi: boolean;
+  tool: ToolMode;
+  brushId: string;
   brushSize: number;
   brushOpacity: number;
+  colorIndex: number;
   installHintDismissed: boolean;
 }
 
@@ -24,11 +41,17 @@ export const DEFAULT_SETTINGS: Settings = {
   leftHanded: false,
   drawWithFinger: false,
   prediction: true,
-  pressureSoftness: 0,
+  pressureCurve: LINEAR_PRESSURE.map((p) => ({ ...p })),
   defaultPressure: 0.5,
+  stabilizer: 0.15,
+  twoFingerTapUndo: true,
+  threeFingerTapRedo: !systemReservesMultiFingerGestures,
   fourFingerTapHidesUi: !systemReservesMultiFingerGestures,
-  brushSize: 14,
+  tool: 'paint',
+  brushId: DEFAULT_BRUSH_ID,
+  brushSize: 12,
   brushOpacity: 1,
+  colorIndex: 0,
   installHintDismissed: false,
 };
 
@@ -40,11 +63,23 @@ export function updateSettings(patch: Partial<Settings>): void {
   settings.value = { ...settings.value, ...patch };
 }
 
+/** Keeps only known keys with the expected type, so stale saved data cannot break the app. */
+function sanitize(saved: Record<string, unknown>): Partial<Settings> {
+  const out: Record<string, unknown> = {};
+  for (const [key, fallback] of Object.entries(DEFAULT_SETTINGS)) {
+    const value = saved[key];
+    if (value === undefined || typeof value !== typeof fallback) continue;
+    if (Array.isArray(fallback) && !(Array.isArray(value) && value.length >= 2)) continue;
+    out[key] = value;
+  }
+  return out as Partial<Settings>;
+}
+
 /** Loads saved settings, then keeps storage in step with every change. */
 export async function initSettings(): Promise<void> {
   try {
-    const saved = await kvGet<Partial<Settings>>(KEY);
-    if (saved) settings.value = { ...DEFAULT_SETTINGS, ...saved };
+    const saved = await kvGet<Record<string, unknown>>(KEY);
+    if (saved) settings.value = { ...DEFAULT_SETTINGS, ...sanitize(saved) };
   } catch (err) {
     console.warn('Settings could not be loaded; using defaults.', err);
   }
