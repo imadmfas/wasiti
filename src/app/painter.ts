@@ -5,6 +5,7 @@ import { coverageToPixels, gradientPixels, type GradientKind } from '../core/fil
 import { combine, feather, invert, type CombineMode } from '../core/selection/mask';
 import { quadBounds, rectQuad, type Quad } from '../core/transform/homography';
 import type { Point } from '../core/view/viewport';
+import { currentFrame, frameIndices, frameView } from '../core/document/animation';
 import { compositePlan, type CompositeOp } from '../core/document/composite';
 import { layerBudget, type LayerBudget } from '../core/document/limits';
 import {
@@ -12,6 +13,9 @@ import {
   addGroup,
   addLayer,
   addMask,
+  addRootLayer,
+  setAnimation,
+  type AnimationSettings,
   allLayers,
   createDocument,
   duplicateLayer,
@@ -128,6 +132,8 @@ export class Painter {
   /** Tiles changed since the last `takeChanges`, by surface. */
   private readonly dirty = new Map<string, Set<number>>();
   private docDirty = false;
+  /** Frame shown instead of the one being edited while an animation plays; null otherwise. */
+  private preview: number | null = null;
 
   constructor(
     private readonly renderer: Renderer,
@@ -198,7 +204,7 @@ export class Painter {
 
   /** The whole composited picture, document-sized RGBA in the renderer's tile format, without paper. */
   picture(): Promise<Uint8Array> {
-    return this.renderer.readPicture(this.plan, this.planRevision);
+    return this.readClean();
   }
 
   get premultiplied(): boolean {
@@ -246,11 +252,72 @@ export class Painter {
   private setDoc(doc: DocState): void {
     this.docDirty = true;
     this.doc = doc;
-    this.plan = compositePlan(doc);
+    this.plan = this.planFor(doc);
     this.planRevision++;
     this.publish();
     this.options.onRepaint();
     this.options.onChange?.();
+  }
+
+  /** What the screen shows: the whole stack, or one frame of an animation with its onion skin. */
+  private planFor(doc: DocState): CompositeOp[] {
+    if (!doc.animation) return compositePlan(doc);
+    if (this.preview !== null) return compositePlan(frameView(doc, this.preview, 0));
+    return compositePlan(frameView(doc, currentFrame(doc), doc.animation.onion));
+  }
+
+  /**
+   * Reads a picture composited from `ops` rather than from what is on
+   * screen. The renderer remembers results by revision, so the read gets a
+   * revision of its own and the screen a fresh one afterwards.
+   */
+  private readWith(ops: CompositeOp[]): Promise<Uint8Array> {
+    const pending = this.renderer.readPicture(ops, ++this.planRevision);
+    this.planRevision++;
+    this.options.onRepaint();
+    return pending;
+  }
+
+  /** The picture without onion skin: the whole stack, or the frame being edited. */
+  private readClean(): Promise<Uint8Array> {
+    if (!this.doc.animation) return this.renderer.readPicture(this.plan, this.planRevision);
+    return this.readWith(compositePlan(frameView(this.doc, currentFrame(this.doc), 0)));
+  }
+
+  // ---- animation ---------------------------------------------------------
+
+  /** Turns frame animation on, changes its settings, or turns it off with null. One undo step. */
+  setAnimation(animation: AnimationSettings | null): void {
+    this.restructure(setAnimation(this.doc, animation));
+  }
+
+  /** Adds an empty frame after the current one. */
+  addFrame(name: string): boolean {
+    if (!this.hasRoom) return false;
+    this.restructure(addRootLayer(this.doc, name));
+    return true;
+  }
+
+  /** Makes a frame the one being edited. `frame` is a position among the frames. */
+  selectFrame(frame: number): void {
+    const root = this.doc.nodes[frameIndices(this.doc)[frame] ?? -1];
+    if (!root) return;
+    const target = root.kind === 'group' ? (root.children[root.children.length - 1] ?? root) : root;
+    this.selectNode(target.id);
+  }
+
+  /** Shows a frame without selecting it (playback), or returns to the edited frame with null. Painting waits meanwhile. */
+  previewFrame(frame: number | null): void {
+    if (this.preview === frame) return;
+    this.preview = frame;
+    this.plan = this.planFor(this.doc);
+    this.planRevision++;
+    this.options.onRepaint();
+  }
+
+  /** One frame as a finished picture, without onion skin. */
+  framePicture(frame: number): Promise<Uint8Array> {
+    return this.readWith(compositePlan(frameView(this.doc, frame, 0)));
   }
 
   private touch(surface: string): void {
@@ -290,7 +357,7 @@ export class Painter {
   /** Where a stroke started now would go. */
   strokeTarget(): StrokeTarget {
     if (this.transform) return { ok: false, reason: 'transform' };
-    if (this.restoring > 0 || this.working > 0) return { ok: false, reason: 'busy' };
+    if (this.restoring > 0 || this.working > 0 || this.preview !== null) return { ok: false, reason: 'busy' };
     const block = paintBlock(this.doc, this.doc.activeId);
     if (block) return { ok: false, reason: block };
     const layer = activeLayer(this.doc)!;
@@ -575,7 +642,7 @@ export class Painter {
     const gone = surfaceIds(docBefore).filter((s) => s === upper.id || s === maskSurface(upper.id));
     // Show the merged result at once; the upper layer's surface goes when the bookkeeping runs.
     this.doc = next;
-    this.plan = compositePlan(next);
+    this.plan = this.planFor(next);
     this.planRevision++;
     this.publish();
     this.options.onRepaint();
@@ -616,7 +683,7 @@ export class Painter {
 
   private referencePixels(reference: FillReference, surface: string): Promise<Uint8Array> {
     return reference === 'all'
-      ? this.renderer.readPicture(this.plan, this.planRevision)
+      ? this.readClean()
       : this.renderer.readSurface(surface);
   }
 

@@ -1,5 +1,7 @@
 import { createDocument, surfaceIds, type DocState } from '../core/document/model';
 import { unzip, zip, type ZipEntry } from '../core/format/zip';
+import { retile } from '../core/tiles/resize';
+import { TileGrid, TILE_SIZE } from '../core/tiles/tile-grid';
 import type { TileCodec } from '../core/undo/tile-ref';
 import { createDeflateCodec } from './deflate';
 import { fileStore } from './files';
@@ -279,4 +281,42 @@ export async function createArtFromImage(
   await saveArt(meta.id, createDocument(width, height, layerName), tiles);
   await updateArt(meta.id, { premultiplied, thumb });
   return { ...meta, premultiplied, thumb };
+}
+
+/**
+ * Makes a copy of a canvas at another size, with the old picture's top-left
+ * corner at (`dx`, `dy`), then removes the original. Working on a copy means
+ * an interruption can never leave a half-converted canvas. The process
+ * recording moves with it. Returns the new entry, or null when the canvas
+ * does not exist.
+ */
+export async function resizeArt(id: string, width: number, height: number, dx: number, dy: number): Promise<ArtMeta | null> {
+  const source = await getArt(id);
+  if (!source) return null;
+  const files = await fileStore();
+  const loaded = await loadArt(id);
+  const now = Date.now();
+  const next: ArtMeta = { ...source, id: newId(), width, height, modified: now, thumb: null };
+  if (loaded) {
+    const from = new TileGrid(loaded.doc.width, loaded.doc.height, TILE_SIZE);
+    const to = new TileGrid(width, height, TILE_SIZE);
+    const bySurface = new Map<string, Map<number, Uint8Array>>();
+    for (const tile of loaded.tiles) {
+      let map = bySurface.get(tile.surface);
+      if (!map) bySurface.set(tile.surface, (map = new Map()));
+      map.set(tile.index, tile.pixels);
+    }
+    const tiles: StoredTile[] = [];
+    for (const [surface, map] of bySurface) {
+      for (const [index, pixels] of retile(map, from, to, dx, dy)) tiles.push({ surface, index, pixels });
+    }
+    await saveArt(next.id, { ...loaded.doc, width, height }, tiles);
+  }
+  for (const path of await files.list(frameFolder(id))) {
+    const data = await files.read(path);
+    if (data) await files.write(root(next.id) + path.slice(root(id).length), data);
+  }
+  await mutate((list) => [...list, next]);
+  await deleteArt(id);
+  return next;
 }

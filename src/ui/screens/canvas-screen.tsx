@@ -29,15 +29,18 @@ import { isNative, onBack } from '../../platform/native';
 import { createRenderer } from '../../render/create';
 import { premultiply, unpremultiply } from '../../core/export/pixels';
 import { createDeflateCodec } from '../../storage/deflate';
-import { getArt, loadArt, type ArtMeta, type LoadedArt } from '../../storage/gallery';
+import { currentFrame, frameIndices } from '../../core/document/animation';
+import { getArt, loadArt, resizeArt, type ArtMeta, type LoadedArt } from '../../storage/gallery';
 import { DEFAULT_SETTINGS, settings, updateSettings, type AppTool } from '../../storage/settings';
 import { BrushStroke } from '../../tools/brush-stroke';
 import { cssColor } from '../color-css';
 import { ConfirmDialog } from '../components/dialog';
 import { GuidesOverlay } from '../components/guides-overlay';
+import { Timeline } from '../components/timeline';
 import { Icon, type IconName } from '../components/icon';
 import { TransformOverlay } from '../components/transform-overlay';
 import { VSlider } from '../components/vslider';
+import { AnimationPanel } from '../panels/animation-panel';
 import { AssistPanel } from '../panels/assist-panel';
 import { brushById, brushTitle } from '../brushes';
 import { BrushEditor } from '../panels/brush-editor';
@@ -46,6 +49,7 @@ import { ColorPanel } from '../panels/color-panel';
 import { FilePanel } from '../panels/file-panel';
 import { LayersPanel } from '../panels/layers-panel';
 import { SettingsPanel } from '../panels/settings-panel';
+import { ResizeDialog } from '../panels/resize-dialog';
 import { TextDialog } from '../panels/text-dialog';
 import { ToolOptions, TransformBar } from '../panels/tool-options';
 
@@ -90,7 +94,7 @@ const SHAPE_TOAST: Record<Shape['kind'], MessageKey> = {
 
 const isBrushTool = (tool: AppTool): tool is ToolMode => tool === 'paint' || tool === 'erase' || tool === 'smudge';
 
-type Panel = 'settings' | 'brushes' | 'brushEdit' | 'color' | 'clear' | 'assist' | 'file' | null;
+type Panel = 'settings' | 'brushes' | 'brushEdit' | 'color' | 'clear' | 'assist' | 'file' | 'animation' | 'resize' | null;
 
 /** Shape being dragged out on the canvas, in document coordinates. */
 type DragShape =
@@ -174,6 +178,11 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   const [picker, setPicker] = useState<{ x: number; y: number; color: Rgb } | null>(null);
   const [transformMode, setTransformMode] = useState<'free' | 'distort'>('free');
   const [textAt, setTextAt] = useState<Point | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [playhead, setPlayhead] = useState(0);
+  const playingRef = useRef(false);
+  /** Set when this canvas has been replaced (resized into a new one): nothing more is saved to it. */
+  const abandonedRef = useRef(false);
   const toastTimer = useRef<number>(0);
 
   const s = settings.value;
@@ -302,7 +311,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       const slider = settings.value.leftHanded ? 'right' : 'left';
       const insets = uiHiddenRef.current
         ? 16
-        : { top: 64, bottom: 68, left: slider === 'left' ? 66 : 12, right: slider === 'right' ? 66 : 12 };
+        : { top: stateRef.current?.doc.animation ? 116 : 64, bottom: 68, left: slider === 'left' ? 66 : 12, right: slider === 'right' ? 66 : 12 };
       setView(fitView(docW, docH, host.clientWidth, host.clientHeight, insets));
     };
     fitRef.current = fit;
@@ -470,6 +479,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         getView: () => viewRef.current,
         setView,
         strokeStart: (sample) => {
+          if (playingRef.current) return showToast('toast.playing');
           if (stateRef.current?.transform) return showToast('toast.transformActive');
           pressStart = sample;
           lastSample = sample;
@@ -578,7 +588,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       inputRef.current = null;
       // Save what is pending before the canvas and its pixels are let go.
       session.dispose();
-      void session.flush().finally(() => {
+      void (abandonedRef.current ? Promise.resolve() : session.flush()).finally(() => {
         if (painterRef.current === painter) painterRef.current = null;
         renderer.dispose();
         host.replaceChildren();
@@ -696,6 +706,64 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
     }
   };
 
+  // Playback: show each frame in turn without touching the document.
+  playingRef.current = playing;
+  const animation = painterState?.doc.animation ?? null;
+  useEffect(() => {
+    const painter = painterRef.current;
+    if (!playing || !painter || !animation) return;
+    let frame = stateRef.current ? currentFrame(stateRef.current.doc) : 0;
+    const step = (): void => {
+      const count = stateRef.current ? frameIndices(stateRef.current.doc).length : 0;
+      if (count === 0) return;
+      frame = (frame + 1) % count;
+      setPlayhead(frame);
+      painter.previewFrame(frame);
+    };
+    setPlayhead(frame);
+    painter.previewFrame(frame);
+    const timer = window.setInterval(step, 1000 / animation.fps);
+    return () => {
+      window.clearInterval(timer);
+      painter.previewFrame(null);
+    };
+  }, [playing, animation?.fps]);
+  // Playback ends when animation is switched off or anything else takes over the screen.
+  useEffect(() => {
+    if (playing && (!animation || panel !== null || painterState?.transform)) setPlaying(false);
+  }, [playing, animation, panel, painterState?.transform]);
+
+  // The timeline takes room at the top; fit the paper again when it appears or goes.
+  const animated = animation !== null;
+  const wasAnimated = useRef(animated);
+  useEffect(() => {
+    if (wasAnimated.current !== animated) fitRef.current();
+    wasAnimated.current = animated;
+  }, [animated]);
+
+  const addFrame = (): void => {
+    const painter = painterRef.current;
+    const doc = stateRef.current?.doc;
+    if (!painter || !doc) return;
+    if (!painter.addFrame(t('anim.frameName', { n: num(doc.nodes.length + 1) }))) showToast('toast.layerLimit');
+  };
+
+  /** Replaces the canvas with a copy at the new size and opens that copy. */
+  const applyResize = async (width: number, height: number, dx: number, dy: number): Promise<void> => {
+    setPanel(null);
+    showToast('toast.resizing');
+    try {
+      await sessionRef.current?.flush(true);
+      const next = await resizeArt(art.id, width, height, dx, dy);
+      if (!next) return showToast('toast.resizeFailed');
+      abandonedRef.current = true;
+      location.hash = `#/art/${next.id}`;
+    } catch (err) {
+      console.warn('Resizing the canvas failed.', err);
+      showToast('toast.resizeFailed');
+    }
+  };
+
   const goGallery = async (): Promise<void> => {
     await sessionRef.current?.flush(true);
     updateSettings({ openArtId: '' });
@@ -705,7 +773,8 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   // The device's back button closes whatever is open, then leaves for the gallery.
   const backRef = useRef<() => boolean>(() => false);
   backRef.current = () => {
-    if (textAt) setTextAt(null);
+    if (playing) setPlaying(false);
+    else if (textAt) setTextAt(null);
     else if (panel === 'brushEdit') setPanel('brushes');
     else if (panel) setPanel(null);
     else if (showLayers) setShowLayers(false);
@@ -803,6 +872,18 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
             {barButton('settings', 'bar.settings', () => setPanel('settings'))}
             {barButton('hide', 'bar.hideUi', () => setHidden(true))}
           </nav>
+
+          {painter && painterState && animation && (
+            <Timeline
+              doc={painterState.doc}
+              painter={painter}
+              playing={playing}
+              playhead={playhead}
+              onPlay={setPlaying}
+              onAdd={addFrame}
+              onMore={() => setPanel('animation')}
+            />
+          )}
 
           <div class={`side-sliders ${s.leftHanded ? 'right' : ''}`}>
             <VSlider
@@ -953,8 +1034,28 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
           busy={transform !== null}
           onGallery={() => void goGallery()}
           onInsertImage={(file) => void insertImage(file)}
+          onResize={() => setPanel('resize')}
           onToast={showToast}
           onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === 'animation' && painter && painterState && animation && (
+        <AnimationPanel
+          doc={painterState.doc}
+          animation={animation}
+          painter={painter}
+          artName={art.name}
+          onToast={showToast}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === 'resize' && painterState && (
+        <ResizeDialog
+          width={docW}
+          height={docH}
+          surfaces={painterState.surfaceCount}
+          onApply={(width, height, dx, dy) => void applyResize(width, height, dx, dy)}
+          onCancel={() => setPanel(null)}
         />
       )}
       {panel === 'assist' && <AssistPanel docWidth={docW} docHeight={docH} onClose={() => setPanel(null)} />}

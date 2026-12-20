@@ -70,6 +70,21 @@ export interface DocState {
   editingMask: boolean;
   /** Source of unique ids. */
   nextId: number;
+  /** Frame animation settings; absent or null for an ordinary picture. */
+  animation?: AnimationSettings | null;
+}
+
+/**
+ * In an animated document every top-level layer or group is one frame, from
+ * the bottom of the stack (first) to the top (last).
+ */
+export interface AnimationSettings {
+  /** Frames per second, 1..30. */
+  fps: number;
+  /** How many neighbouring frames show through faintly on each side, 0..2. */
+  onion: number;
+  /** The bottom top-level node is a fixed backdrop shown behind every frame. */
+  background: boolean;
 }
 
 export const maskSurface = (layerId: string): string => `${layerId}:mask`;
@@ -171,6 +186,35 @@ export function addLayer(doc: DocState, name: string): DocState {
   const layer = newLayer(`n${doc.nextId}`, name);
   const next = insertAbove({ ...doc, nextId: doc.nextId + 1 }, layer, doc.activeId);
   return { ...next, activeId: layer.id, editingMask: false };
+}
+
+/** Index of the top-level node that is, or contains, the node `id`; -1 when absent. */
+export function rootIndexOf(doc: DocState, id: string): number {
+  const found = locate(doc, id);
+  if (!found) return -1;
+  return found.parent ? doc.nodes.indexOf(found.parent) : found.index;
+}
+
+/** Adds an empty top-level layer just above the top-level node holding the active one, and selects it. */
+export function addRootLayer(doc: DocState, name: string): DocState {
+  const layer = newLayer(`n${doc.nextId}`, name);
+  const nodes = [...doc.nodes];
+  const at = rootIndexOf(doc, doc.activeId);
+  nodes.splice((at < 0 ? nodes.length - 1 : at) + 1, 0, layer);
+  return { ...doc, nodes, nextId: doc.nextId + 1, activeId: layer.id, editingMask: false };
+}
+
+/** Turns animation on with the given settings, changes them, or turns it off with null. */
+export function setAnimation(doc: DocState, animation: AnimationSettings | null): DocState {
+  if (!animation) return doc.animation ? { ...doc, animation: null } : doc;
+  const clean: AnimationSettings = {
+    fps: Math.max(1, Math.min(30, Math.round(animation.fps))),
+    onion: Math.max(0, Math.min(2, Math.round(animation.onion))),
+    background: animation.background,
+  };
+  const now = doc.animation;
+  if (now && now.fps === clean.fps && now.onion === clean.onion && now.background === clean.background) return doc;
+  return { ...doc, animation: clean };
 }
 
 /** Adds an empty group above the active node (always at the root) and selects it. */

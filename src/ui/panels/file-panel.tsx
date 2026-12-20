@@ -29,6 +29,7 @@ interface Props {
   busy: boolean;
   onGallery: () => void;
   onInsertImage: (file: File) => void;
+  onResize: () => void;
   onToast: (key: MessageKey) => void;
   onClose: () => void;
 }
@@ -137,6 +138,25 @@ export function FilePanel(props: Props): JSX.Element {
               }}
             />
           </div>
+
+          <h3 class="section-title">{t('file.canvas')}</h3>
+          <div class="button-row">
+            <button class="btn" disabled={locked} onClick={props.onResize}>
+              {t('file.resize')}
+            </button>
+          </div>
+          <div class="row">
+            <span class="row-label">{t('file.animation')}</span>
+            <button
+              class="switch"
+              role="switch"
+              aria-checked={Boolean(props.doc.animation)}
+              aria-label={t('file.animation')}
+              disabled={locked}
+              onClick={() => painter.setAnimation(props.doc.animation ? null : { fps: 12, onion: 1, background: false })}
+            />
+          </div>
+          <p class="hint">{t('file.animation.hint')}</p>
 
           <h3 class="section-title">{t('file.export')}</h3>
           <div class="button-row">

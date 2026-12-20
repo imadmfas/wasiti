@@ -1552,3 +1552,65 @@ button {
   color: var(--text-dim);
   font-size: 13px;
 }
+
+/* ---------- Phase 9: canvas resizing and frame animation ---------- */
+.timeline {
+  position: absolute;
+  inset-block-start: calc(60px + env(safe-area-inset-top));
+  inset-inline: 0;
+  margin-inline: auto;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.frames {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(60vw, 520px);
+  padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.frame {
+  flex: none;
+  width: var(--hit);
+  height: var(--hit);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 14px;
+}
+.frame[aria-selected='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 700;
+}
+.anchor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, var(--hit));
+  gap: 4px;
+  width: max-content;
+  margin: 4px auto 8px;
+}
+.anchor-grid button {
+  height: var(--hit);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.anchor-grid button[aria-checked='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.switch:disabled {
+  opacity: 0.45;
+}

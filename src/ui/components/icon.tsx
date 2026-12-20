@@ -27,6 +27,8 @@ const PATHS = {
   check: 'M5 12.500l4.500 4.500L19 7.500',
   text: 'M5 7V5h14v2M12 5v14M9 19h6',
   gallery: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  play: 'M8 5.500v13l11-6.500z',
+  pause: 'M8 5v14M16 5v14',
   more: 'M5.500 12h1M11.500 12h1M17.500 12h1',
   importFile: 'M12 4v11M7.500 10.500L12 15l4.500-4.500M5 19h14',
   assist: 'M4 16L16 4l4 4L8 20zM8.500 11.500l2 2M11.500 8.500l2 2',
