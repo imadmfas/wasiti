@@ -1,0 +1,33 @@
+import type { JSX } from 'preact';
+
+/** Original line icons, drawn on a 24x24 grid. */
+const PATHS = {
+  diagnostics: 'M3 12h4l2-6 4 12 2.5-7 1.5 3h4',
+  settings: 'M4 7h9m4 0h3M4 17h3m4 0h9M15 4.5v5M9 14.5v5',
+  fit: 'M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4M9 9h6v6H9z',
+  clear: 'M5 7h14M10 7V4.5h4V7M7 7l1 12.5h8L17 7M10.5 10.5v5.5M13.5 10.5v5.5',
+  hide: 'M3 3l18 18M10 6.3A9.6 9.6 0 0 1 12 6c5 0 8.5 4.2 9.5 6-.5.9-1.5 2.300-3 3.600M6.200 8.200C4.500 9.400 3.200 11 2.500 12c1 1.800 4.500 6 9.500 6 1.300 0 2.500-.3 3.600-.7M9.900 9.900a3 3 0 0 0 4.200 4.200',
+  show: 'M2.500 12C3.500 10.200 7 6 12 6s8.500 4.200 9.500 6c-1 1.800-4.500 6-9.500 6s-8.500-4.200-9.500-6zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  close: 'M6 6l12 12M18 6L6 18',
+  back: 'M10 6l6 6-6 6',
+  size: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
+  opacity: 'M12 3.500c3 3.700 5.500 6.700 5.500 9.800A5.500 5.500 0 0 1 12 19a5.500 5.500 0 0 1-5.500-5.700c0-3.100 2.500-6.100 5.500-9.800zM12 3.500V19',
+} as const;
+
+export type IconName = keyof typeof PATHS;
+
+export function Icon({ name }: { name: IconName }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}
