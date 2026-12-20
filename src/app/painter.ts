@@ -604,6 +604,44 @@ export class Painter {
     return target;
   }
 
+  /**
+   * Puts prepared pixels (document sized, premultiplied) on a new layer above
+   * the active one, as a single undo step. The selection is dropped so it
+   * cannot crop the result. Resolves once the layer's content is recorded.
+   */
+  async addImageLayer(name: string, pixels: Uint8Array, box: { x: number; y: number; w: number; h: number }): Promise<'ok' | 'full' | 'busy'> {
+    if (this.transform || this.restoring > 0 || this.working > 0) return 'busy';
+    if (!this.hasRoom) return 'full';
+    this.setSelection(null);
+    const docBefore = this.doc;
+    const next = addLayer(this.doc, name);
+    this.doc = next;
+    this.syncSurfaces();
+    this.setDoc(next);
+    const surface = next.activeId;
+    this.renderer.loadStroke(
+      { target: surface, mode: 'paint', alphaLock: false, opacity: 1, shape: 'round', hardness: 1, grain: 'none', grainScale: 256, grainStrength: 0 },
+      pixels,
+    );
+    this.renderer.commitStroke();
+    const touched = new Set<number>();
+    this.grid.addTilesInBox(box.x, box.y, box.x + box.w - 1, box.y + box.h - 1, touched);
+    this.options.onRepaint();
+    const pending = this.read(surface, touched);
+    this.working++;
+    await new Promise<void>((resolve) => {
+      this.enqueue(async () => {
+        try {
+          this.history.push({ changes: await this.capture(surface, pending), docBefore, docAfter: next });
+        } finally {
+          this.working--;
+          resolve();
+        }
+      });
+    });
+    return 'ok';
+  }
+
   /** True when the point may be painted: inside the selection, or anywhere when nothing is selected. */
   selectionCovers(point: Point): boolean {
     if (!this.selection) return true;
@@ -692,6 +730,9 @@ export class Painter {
   commitTransform(): void {
     const transform = this.transform;
     if (!transform) return;
+    // Applied without moving anything: nothing to record.
+    const original = rectQuad(transform.source.x, transform.source.y, transform.source.w, transform.source.h);
+    if (transform.quad.every((p, i) => p.x === original[i]!.x && p.y === original[i]!.y)) return this.cancelTransform();
     this.renderer.commitFloat();
     this.transform = null;
     // Where the pixels were, and where they are now.

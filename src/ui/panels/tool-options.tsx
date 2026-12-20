@@ -196,6 +196,13 @@ export function ToolOptions({ state, painter, onToast, onBlocked }: Props): JSX.
       </Strip>
     );
   }
+  if (s.tool === 'text') {
+    return (
+      <Strip label="tool.text">
+        <span class="fold-label">{t('text.toolHint')}</span>
+      </Strip>
+    );
+  }
   return null;
 }
 

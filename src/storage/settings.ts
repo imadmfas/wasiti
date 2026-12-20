@@ -2,6 +2,7 @@ import { effect, signal } from '@preact/signals';
 import { DEFAULT_BRUSH_ID } from '../core/brush/presets';
 import type { Rgb, ToolMode } from '../core/brush/types';
 import type { GradientKind } from '../core/fill/gradient';
+import type { SymmetryMode } from '../core/guides/symmetry';
 import type { CombineMode } from '../core/selection/mask';
 import type { CurvePoint } from '../core/math/curve';
 import { t } from '../i18n';
@@ -16,7 +17,9 @@ export const LINEAR_PRESSURE: readonly CurvePoint[] = [
 ];
 
 /** Every tool of the bottom bar: the three brush tools plus fill, gradient and selection. */
-export type AppTool = ToolMode | 'fill' | 'gradient' | 'select';
+export type AppTool = ToolMode | 'fill' | 'gradient' | 'select' | 'text';
+export type GuideKind = 'none' | 'ruler' | 'grid' | 'perspective';
+export type TextAlign = 'right' | 'center' | 'left';
 export type SelectShape = 'rect' | 'ellipse' | 'lasso' | 'wand';
 
 export interface Palette {
@@ -75,6 +78,33 @@ export interface Settings {
   selectMode: CombineMode;
   /** Feather radius offered in the selection options, document pixels. */
   featherRadius: number;
+  /** Holding still at the end of a stroke turns it into a clean shape. */
+  smartShapes: boolean;
+  guide: GuideKind;
+  /** Strokes follow the guide (true) or the guide is only shown. */
+  guideSnap: boolean;
+  /** Ruler end points, document pixels: x1, y1, x2, y2. */
+  rulerLine: number[];
+  /** Grid cell size, document pixels. */
+  gridSpacing: number;
+  /** Grid rotation, degrees. */
+  gridAngle: number;
+  /** 1 or 2 vanishing points in use. */
+  perspectivePoints: number;
+  /** Vanishing points, document pixels: x1, y1, x2, y2. */
+  vanishing: number[];
+  symmetry: SymmetryMode;
+  /** Sectors of radial symmetry. */
+  symmetrySegments: number;
+  /** Radial symmetry also mirrors within each sector. */
+  symmetryMirror: boolean;
+  /** Symmetry centre, document pixels: x, y. */
+  symmetryCenter: number[];
+  /** Text height, document pixels. */
+  textSize: number;
+  /** 400, 500 or 700: the weights of the bundled typeface. */
+  textWeight: number;
+  textAlign: TextAlign;
   installHintDismissed: boolean;
   /** Bumped when a default changes in a way saved settings must follow. */
   version: number;
@@ -106,6 +136,21 @@ export const DEFAULT_SETTINGS: Settings = {
   selectShape: 'rect',
   selectMode: 'replace',
   featherRadius: 12,
+  smartShapes: true,
+  guide: 'none',
+  guideSnap: true,
+  rulerLine: [512, 1024, 1536, 1024],
+  gridSpacing: 128,
+  gridAngle: 0,
+  perspectivePoints: 2,
+  vanishing: [-300, 820, 2348, 820],
+  symmetry: 'none',
+  symmetrySegments: 6,
+  symmetryMirror: false,
+  symmetryCenter: [1024, 1024],
+  textSize: 140,
+  textWeight: 500,
+  textAlign: 'right',
   installHintDismissed: false,
   version: 3,
 };
@@ -128,6 +173,11 @@ function sanitize(saved: Record<string, unknown>): Partial<Settings> {
     if (value === undefined || typeof value !== typeof fallback) continue;
     if (Array.isArray(fallback) !== Array.isArray(value)) continue;
     if (key === 'pressureCurve' && (value as unknown[]).length < 2) continue;
+    // Coordinate lists must keep their length and hold only finite numbers.
+    if (Array.isArray(fallback) && typeof fallback[0] === 'number') {
+      const list = value as unknown[];
+      if (list.length !== fallback.length || !list.every((v) => typeof v === 'number' && Number.isFinite(v))) continue;
+    }
     out[key] = value;
   }
   return out as Partial<Settings>;

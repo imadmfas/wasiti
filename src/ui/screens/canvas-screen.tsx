@@ -1,13 +1,17 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { activeCopies, activeGuide, assistActive } from '../../app/assist';
 import { createFloodService } from '../../app/flood-service';
 import { Painter, type PainterState, type StrokeTarget } from '../../app/painter';
+import { placeOnDocument, prepareTextFont, rasterizeText } from '../../app/text-raster';
 import { findBrush } from '../../core/brush/presets';
 import { brushAssets } from '../../core/brush/shapes';
 import type { Rgb, ToolMode } from '../../core/brush/types';
 import { pushRecent, rgbToHex, sameColor } from '../../core/color/convert';
+import { createSnapper } from '../../core/guides/snap';
 import { clamp, monotoneCurve } from '../../core/math/curve';
 import { ellipseMask, polygonMask, rectMask } from '../../core/selection/mask';
+import type { Shape } from '../../core/shapes/recognize';
 import { TILE_SIZE } from '../../core/tiles/tile-grid';
 import {
   docToScreen,
@@ -26,13 +30,16 @@ import { settings, updateSettings, type AppTool } from '../../storage/settings';
 import { BrushStroke } from '../../tools/brush-stroke';
 import { cssColor } from '../color-css';
 import { ConfirmDialog } from '../components/dialog';
+import { GuidesOverlay } from '../components/guides-overlay';
 import { Icon, type IconName } from '../components/icon';
 import { TransformOverlay } from '../components/transform-overlay';
 import { VSlider } from '../components/vslider';
+import { AssistPanel } from '../panels/assist-panel';
 import { BrushPanel, brushName } from '../panels/brush-panel';
 import { ColorPanel } from '../panels/color-panel';
 import { LayersPanel } from '../panels/layers-panel';
 import { SettingsPanel } from '../panels/settings-panel';
+import { TextDialog } from '../panels/text-dialog';
 import { ToolOptions, TransformBar } from '../panels/tool-options';
 
 /** Default document size; canvas presets arrive with the gallery. */
@@ -47,6 +54,12 @@ const MAX_BRUSH = 240;
 const LONG_PRESS_MS = 480;
 /** Movement (CSS px) that turns a press into a drag. */
 const DRAG_SLOP = 8;
+/** Resting this long at the end of a stroke asks for a clean shape. */
+const SHAPE_HOLD_MS = 600;
+/** Movement (CSS px) that still counts as resting. */
+const REST_SLOP = 5;
+/** A guided stroke commits to a direction after this much travel (CSS px). */
+const SNAP_LOCK = 10;
 
 const sizeToPosition = (v: number): number => Math.log(v / MIN_BRUSH) / Math.log(MAX_BRUSH / MIN_BRUSH);
 const positionToSize = (p: number): number => MIN_BRUSH * Math.pow(MAX_BRUSH / MIN_BRUSH, p);
@@ -58,11 +71,21 @@ const TOOLS: ReadonlyArray<{ mode: AppTool; icon: IconName; label: MessageKey }>
   { mode: 'fill', icon: 'bucket', label: 'tool.fill' },
   { mode: 'gradient', icon: 'gradient', label: 'tool.gradient' },
   { mode: 'select', icon: 'select', label: 'tool.select' },
+  { mode: 'text', icon: 'text', label: 'tool.text' },
 ];
+
+const SHAPE_TOAST: Record<Shape['kind'], MessageKey> = {
+  line: 'shape.line',
+  circle: 'shape.circle',
+  ellipse: 'shape.ellipse',
+  triangle: 'shape.triangle',
+  rectangle: 'shape.rectangle',
+  quad: 'shape.quad',
+};
 
 const isBrushTool = (tool: AppTool): tool is ToolMode => tool === 'paint' || tool === 'erase' || tool === 'smudge';
 
-type Panel = 'settings' | 'brushes' | 'color' | 'clear' | null;
+type Panel = 'settings' | 'brushes' | 'color' | 'clear' | 'assist' | null;
 
 /** Shape being dragged out on the canvas, in document coordinates. */
 type DragShape =
@@ -100,6 +123,7 @@ export function CanvasScreen(): JSX.Element {
   const [dragShape, setDragShape] = useState<DragShape | null>(null);
   const [picker, setPicker] = useState<{ x: number; y: number; color: Rgb } | null>(null);
   const [transformMode, setTransformMode] = useState<'free' | 'distort'>('free');
+  const [textAt, setTextAt] = useState<Point | null>(null);
   const toastTimer = useRef<number>(0);
 
   const s = settings.value;
@@ -216,7 +240,7 @@ export function CanvasScreen(): JSX.Element {
     // ---- one press on the canvas: a stroke, a tap, a drag or a colour pick ----
 
     type Action =
-      | { kind: 'stroke'; stroke: BrushStroke; surface: string }
+      | { kind: 'stroke'; stroke: BrushStroke; surface: string; smart: boolean }
       | { kind: 'pick' }
       | { kind: 'press'; tool: Exclude<AppTool, ToolMode>; shape: DragShape | null };
     let action: Action | null = null;
@@ -224,6 +248,8 @@ export function CanvasScreen(): JSX.Element {
     let lastSample: RawSample | null = null;
     let moved = false;
     let longPress = 0;
+    let shapeHold = 0;
+    let rest: RawSample | null = null;
 
     const toDoc = (sample: RawSample): Point => screenToDoc(viewRef.current, sample.x, sample.y);
 
@@ -234,6 +260,8 @@ export function CanvasScreen(): JSX.Element {
 
     const finish = (): void => {
       window.clearTimeout(longPress);
+      window.clearTimeout(shapeHold);
+      rest = null;
       action = null;
       pressStart = null;
       lastSample = null;
@@ -246,6 +274,8 @@ export function CanvasScreen(): JSX.Element {
       const target = painter.strokeTarget();
       if (!target.ok) return reportBlock(target);
       const cfg = settings.value;
+      const guide = cfg.guideSnap ? activeGuide(cfg) : null;
+      const snap = guide ? createSnapper(guide, toDoc(sample), SNAP_LOCK / viewRef.current.scale) : null;
       const stroke = new BrushStroke(
         renderer,
         painter.grid,
@@ -262,11 +292,15 @@ export function CanvasScreen(): JSX.Element {
           pressure: { curve: monotoneCurve(cfg.pressureCurve), defaultPressure: cfg.defaultPressure },
           prediction: cfg.prediction,
           stabilizer: cfg.stabilizer,
+          snap,
+          copies: activeCopies(cfg),
         },
         painter.sampler(target.surface),
         sample,
       );
-      action = { kind: 'stroke', stroke, surface: target.surface };
+      // A guide already makes the stroke regular, and smudging has no outline to tidy.
+      const smart = cfg.smartShapes && !snap && tool !== 'smudge';
+      action = { kind: 'stroke', stroke, surface: target.surface, smart };
       // Holding the pointer still turns the press into a colour pick.
       longPress = window.setTimeout(() => {
         if (action?.kind !== 'stroke' || moved) return;
@@ -275,6 +309,15 @@ export function CanvasScreen(): JSX.Element {
         updatePicker(lastSample ?? sample);
         dirtyRef.current = true;
       }, LONG_PRESS_MS);
+    };
+
+    /** Called when the pointer has rested at the end of a stroke: tidy it into a shape. */
+    const holdForShape = (): void => {
+      if (action?.kind !== 'stroke') return;
+      const shape = action.stroke.snapToShape();
+      if (!shape) return;
+      showToast(SHAPE_TOAST[shape.kind]);
+      dirtyRef.current = true;
     };
 
     const shapeFor = (tool: Exclude<AppTool, ToolMode>, a: Point, b: Point, previous: DragShape | null): DragShape | null => {
@@ -298,6 +341,11 @@ export function CanvasScreen(): JSX.Element {
         if (!painter.selectionCovers(at)) return showToast('toast.fillOutsideSelection');
         noteColorUse();
         void painter.fill(at, cfg.color, cfg.brushOpacity, flood, reference).then(reportBlock);
+        return;
+      }
+      if (tool === 'text') {
+        if (at.x < 0 || at.y < 0 || at.x >= DOC_SIZE || at.y >= DOC_SIZE) return showToast('toast.textOutside');
+        setTextAt(at);
         return;
       }
       if (tool === 'gradient') {
@@ -360,6 +408,15 @@ export function CanvasScreen(): JSX.Element {
           }
           if (action.kind === 'stroke') {
             action.stroke.move(samples, predicted);
+            if (action.smart && moved && (!rest || Math.hypot(last.x - rest.x, last.y - rest.y) > REST_SLOP)) {
+              rest = last;
+              window.clearTimeout(shapeHold);
+              // Two steps: if the app was merely busy, the motion still waiting in
+              // the queue arrives before the second timer and calls the hold off.
+              shapeHold = window.setTimeout(() => {
+                shapeHold = window.setTimeout(holdForShape, 60);
+              }, SHAPE_HOLD_MS - 60);
+            }
           } else if (action.kind === 'pick') {
             updatePicker(last);
           } else if (moved) {
@@ -369,6 +426,7 @@ export function CanvasScreen(): JSX.Element {
           dirtyRef.current = true;
         },
         strokeEnd: () => {
+          window.clearTimeout(shapeHold);
           const done = action;
           const at = lastSample ? toDoc(lastSample) : null;
           if (done?.kind === 'stroke') {
@@ -425,6 +483,7 @@ export function CanvasScreen(): JSX.Element {
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(longPress);
+      window.clearTimeout(shapeHold);
       observer.disconnect();
       input.dispose();
       floodService.dispose();
@@ -472,7 +531,7 @@ export function CanvasScreen(): JSX.Element {
         else if (e.key === 'Escape') painter?.cancelTransform();
         return;
       }
-      const tools: Record<string, AppTool> = { b: 'paint', e: 'erase', s: 'smudge', g: 'fill', m: 'select' };
+      const tools: Record<string, AppTool> = { b: 'paint', e: 'erase', s: 'smudge', g: 'fill', m: 'select', t: 'text' };
       if (e.key === 'Tab') {
         e.preventDefault();
         setHidden(!uiHiddenRef.current);
@@ -505,6 +564,27 @@ export function CanvasScreen(): JSX.Element {
     else if (result === 'locked') showToast('toast.layerLocked');
     else if (result === 'hidden') showToast('toast.layerHidden');
     else if (result === 'group') showToast('toast.groupSelected');
+  };
+
+  /** Sets the typed text on a new layer at the tapped point and opens it for positioning. */
+  const placeText = async (text: string): Promise<void> => {
+    const at = textAt;
+    const painter = painterRef.current;
+    setTextAt(null);
+    if (!at || !painter) return;
+    const cfg = settings.value;
+    const style = { size: cfg.textSize, weight: cfg.textWeight, align: cfg.textAlign, color: cfg.color };
+    await prepareTextFont(style, text);
+    const image = rasterizeText(text, style);
+    if (!image) return;
+    const placed = placeOnDocument(image, DOC_SIZE, DOC_SIZE, at.x, at.y);
+    const title = text.trim().replace(/\s+/g, ' ');
+    const name = t('text.layerName', { text: title.length > 18 ? `${title.slice(0, 18)}…` : title });
+    const result = await painter.addImageLayer(name, placed.pixels, placed.box);
+    if (result === 'full') return showToast('toast.layerLimit');
+    if (result !== 'ok') return;
+    noteColorUse();
+    beginTransform();
   };
 
   const painter = painterRef.current;
@@ -549,6 +629,7 @@ export function CanvasScreen(): JSX.Element {
     <div class="canvas-screen">
       <div ref={hostRef} class="canvas-host" />
 
+      <GuidesOverlay view={view} docWidth={DOC_SIZE} docHeight={DOC_SIZE} handles={!uiHidden && !transform} />
       {dragShape && <svg class="overlay">{renderDragShape(dragShape)}</svg>}
       {transform && painter && (
         <TransformOverlay
@@ -581,6 +662,15 @@ export function CanvasScreen(): JSX.Element {
               {t('bar.viewShort', { zoom: Math.round(view.scale * 100), angle: rotationDegrees(view) })}
             </span>
             {barButton('fit', 'bar.fitView', () => fitRef.current())}
+            <button
+              class="icon-btn"
+              aria-label={t('bar.assist')}
+              title={t('bar.assist')}
+              aria-pressed={assistActive(s)}
+              onClick={() => setPanel('assist')}
+            >
+              <Icon name="assist" />
+            </button>
             {barButton('clear', 'bar.clear', () => setPanel('clear'), transform !== null)}
             {barButton('settings', 'bar.settings', () => setPanel('settings'))}
             {barButton('hide', 'bar.hideUi', () => setHidden(true))}
@@ -638,6 +728,8 @@ export function CanvasScreen(): JSX.Element {
                   <Icon name={tool.icon} />
                 </button>
               ))}
+            </div>
+            <div class="toolbar-group">
               <button
                 class="icon-btn"
                 aria-label={t('tool.transform')}
@@ -647,8 +739,6 @@ export function CanvasScreen(): JSX.Element {
               >
                 <Icon name="transform" />
               </button>
-            </div>
-            <div class="toolbar-group">
               <button
                 class="brush-btn"
                 aria-label={t('tool.brushList')}
@@ -723,6 +813,8 @@ export function CanvasScreen(): JSX.Element {
       )}
       {panel === 'brushes' && <BrushPanel onClose={() => setPanel(null)} />}
       {panel === 'color' && <ColorPanel onClose={() => setPanel(null)} />}
+      {panel === 'assist' && <AssistPanel docWidth={DOC_SIZE} docHeight={DOC_SIZE} onClose={() => setPanel(null)} />}
+      {textAt && <TextDialog onConfirm={(text) => void placeText(text)} onCancel={() => setTextAt(null)} />}
       {panel === 'clear' && (
         <ConfirmDialog
           title={t('clear.title')}

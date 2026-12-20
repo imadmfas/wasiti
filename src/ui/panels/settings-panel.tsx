@@ -8,7 +8,7 @@ import { Icon } from '../components/icon';
 
 type BooleanKey = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings];
 
-function Toggle(props: { setting: BooleanKey; label: MessageKey; hint?: MessageKey }): JSX.Element {
+export function Toggle(props: { setting: BooleanKey; label: MessageKey; hint?: MessageKey }): JSX.Element {
   const on = settings.value[props.setting];
   return (
     <>

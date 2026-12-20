@@ -6,11 +6,13 @@ import { StrokeSmoother } from '../core/brush/smoothing';
 import { StampSpacer } from '../core/brush/spacing';
 import { Stabilizer } from '../core/brush/stabilizer';
 import type { BrushDef, Rgb, Stamp, StrokeSample, ToolMode } from '../core/brush/types';
+import { transformStamp, type Affine } from '../core/guides/symmetry';
 import { clamp, resolvePressure, type PressureOptions } from '../core/math/curve';
 import { createRandom } from '../core/math/random';
 import { tiltFromEvent } from '../core/math/tilt';
 import type { TileGrid } from '../core/tiles/tile-grid';
-import { screenToDoc, type ViewTransform } from '../core/view/viewport';
+import { recognizeShape, shapePath, type Shape } from '../core/shapes/recognize';
+import { screenToDoc, type Point, type ViewTransform } from '../core/view/viewport';
 import type { RawSample } from '../input/canvas-input';
 import type { Renderer } from '../render/renderer';
 
@@ -33,6 +35,10 @@ export interface StrokeSettings {
   prediction: boolean;
   /** Global stabiliser strength, 0..1; added to what the brush asks for. */
   stabilizer: number;
+  /** Pulls document points onto a drawing guide, or null to draw freely. */
+  snap: ((p: Point) => Point) | null;
+  /** Symmetry: every dab is repeated through each of these. */
+  copies: readonly Affine[];
 }
 
 /** Screen speed (CSS px per ms) that counts as "fast" for velocity dynamics. */
@@ -49,15 +55,20 @@ export class BrushStroke {
   private readonly brush: BrushDef;
   private readonly smoother = new StrokeSmoother(2);
   private readonly stabilizer: Stabilizer;
-  private readonly spacer: StampSpacer;
-  private readonly random: () => number;
+  private spacer!: StampSpacer;
+  private random!: () => number;
   private readonly previewRandom = createRandom(7);
-  private readonly reservoir: PaintReservoir | null;
+  private reservoir: PaintReservoir | null = null;
   private readonly history: TimedPoint[] = [];
   private readonly touched = new Set<number>();
+  /** The stroke as drawn, kept so it can be recognised as a shape. */
+  private readonly path: StrokeSample[] = [];
+  private readonly seed: number;
   private lastRaw: RawSample | null = null;
   private velocity = 0;
-  private paint: DabPaint;
+  private paint!: DabPaint;
+  /** Set once the stroke has been replaced by a clean shape; further motion is ignored. */
+  private frozen = false;
 
   constructor(
     private readonly renderer: Renderer,
@@ -68,15 +79,23 @@ export class BrushStroke {
     first: RawSample,
   ) {
     this.brush = settings.tool === 'smudge' ? smudgeVariant(settings.brush) : settings.brush;
-    const brush = this.brush;
-    this.stabilizer = new Stabilizer(clamp(settings.stabilizer + brush.stabilizer, 0, 1));
+    this.stabilizer = new Stabilizer(clamp(settings.stabilizer + this.brush.stabilizer, 0, 1));
+    this.seed = (Math.round(first.x * 31 + first.y * 17) ^ 0x9e3779b9) >>> 0;
+    this.begin();
+    this.commit([first]);
+  }
+
+  /** Opens the stroke on the renderer with fresh spacing, paint and randomness. */
+  private begin(): void {
+    const { settings, brush } = this;
     this.spacer = new StampSpacer((s) => dabSpacing(s, brush, settings.size));
-    this.random = createRandom((Math.round(first.x * 31 + first.y * 17) ^ 0x9e3779b9) >>> 0);
+    this.random = createRandom(this.seed);
     const color: Rgb = settings.onMask ? [1, 1, 1] : settings.color;
     const wet = settings.tool !== 'erase' && !settings.onMask && (brush.wetPickup > 0 || brush.wetLoad < 1);
     this.reservoir = wet ? new PaintReservoir(color, brush.wetPickup, brush.wetLoad) : null;
     this.paint = { r: color[0], g: color[1], b: color[2], amount: wet ? 0 : 1 };
-    renderer.beginStroke({
+    this.touched.clear();
+    this.renderer.beginStroke({
       target: settings.surface,
       mode: settings.tool === 'erase' ? 'erase' : 'paint',
       alphaLock: settings.alphaLock,
@@ -87,11 +106,11 @@ export class BrushStroke {
       grainScale: brush.grainScale,
       grainStrength: brush.grainStrength,
     });
-    this.commit([first]);
   }
 
   private toDoc(raw: RawSample): StrokeSample {
-    const p = screenToDoc(this.view, raw.x, raw.y);
+    const free = screenToDoc(this.view, raw.x, raw.y);
+    const p = this.settings.snap ? this.settings.snap(free) : free;
     const tilt = tiltFromEvent(raw.tiltX, raw.tiltY, raw.altitudeAngle, raw.azimuthAngle);
     return {
       x: p.x,
@@ -122,9 +141,18 @@ export class BrushStroke {
       const mixed = this.reservoir.dab(this.sampleCanvas(sample.x, sample.y, radius));
       this.paint = { r: mixed.r, g: mixed.g, b: mixed.b, amount: mixed.a };
     }
-    const stamp = makeStamp(sample, this.brush, this.settings.size, this.paint, this.random);
-    this.grid.addTilesForStamp(stamp, this.touched);
+    this.emit(makeStamp(sample, this.brush, this.settings.size, this.paint, this.random), out, true);
+  }
+
+  /** Adds a dab and its symmetric copies. */
+  private emit(stamp: Stamp, out: Stamp[], final: boolean): void {
     out.push(stamp);
+    if (final) this.grid.addTilesForStamp(stamp, this.touched);
+    for (const copy of this.settings.copies) {
+      const mirrored = transformStamp(stamp, copy);
+      out.push(mirrored);
+      if (final) this.grid.addTilesForStamp(mirrored, this.touched);
+    }
   }
 
   private commit(raws: readonly RawSample[]): void {
@@ -132,6 +160,7 @@ export class BrushStroke {
     for (const raw of raws) {
       this.trackVelocity(raw);
       const s = this.stabilizer.push(this.toDoc(raw));
+      this.path.push(s);
       this.history.push({ x: s.x, y: s.y, t: s.t });
       vertices.push(...this.smoother.push(s));
     }
@@ -142,6 +171,7 @@ export class BrushStroke {
   }
 
   move(raws: readonly RawSample[], predicted: readonly RawSample[]): void {
+    if (this.frozen) return;
     this.commit(raws);
     const tail = this.smoother.tail();
     // With the stabiliser on, the ink trails the pen; bridge the gap in the preview.
@@ -161,18 +191,49 @@ export class BrushStroke {
     if (tail.length > 0) {
       const spacer = this.spacer.clone();
       const emit = (s: StrokeSample): void => {
-        stamps.push(makeStamp(s, this.brush, this.settings.size, this.paint, this.previewRandom));
+        this.emit(makeStamp(s, this.brush, this.settings.size, this.paint, this.previewRandom), stamps, false);
       };
       spacer.feed(tail, emit);
     }
     this.renderer.setPreviewStamps(stamps);
   }
 
+  /**
+   * Replaces what has been drawn so far with the clean shape it resembles,
+   * drawn with the same brush at an even pressure. Returns the shape, or null
+   * (and changes nothing) when the stroke is not a recognisable shape.
+   */
+  snapToShape(): Shape | null {
+    if (this.frozen || this.path.length < 3) return null;
+    const shape = recognizeShape(this.path);
+    if (!shape) return null;
+    // An even hand: the typical pressure and tilt of the stroke, held throughout.
+    const sorted = this.path.map((s) => s.pressure).sort((a, b) => a - b);
+    const template: StrokeSample = {
+      ...this.path[this.path.length >> 1]!,
+      pressure: sorted[sorted.length >> 1]!,
+      velocity: 0.3,
+      direction: 0,
+    };
+    this.renderer.cancelStroke();
+    this.begin();
+    const step = Math.max(1, Math.min(4, this.settings.size * 0.2));
+    const vertices = shapePath(shape, step).map((p, i) => ({ ...template, x: p.x, y: p.y, t: template.t + i }));
+    const stamps: Stamp[] = [];
+    this.spacer.feed(vertices, (s) => this.finalStamp(s, stamps));
+    this.renderer.addStamps(stamps);
+    this.renderer.setPreviewStamps([]);
+    this.frozen = true;
+    return shape;
+  }
+
   /** Finishes the stroke and returns the tiles it changed. */
   end(): Set<number> {
     const vertices: StrokeSample[] = [];
-    for (const s of this.stabilizer.finish()) vertices.push(...this.smoother.push(s));
-    vertices.push(...this.smoother.finish());
+    if (!this.frozen) {
+      for (const s of this.stabilizer.finish()) vertices.push(...this.smoother.push(s));
+      vertices.push(...this.smoother.finish());
+    }
     const stamps: Stamp[] = [];
     this.spacer.feed(vertices, (s) => this.finalStamp(s, stamps));
     this.spacer.finish((s) => this.finalStamp(s, stamps));
