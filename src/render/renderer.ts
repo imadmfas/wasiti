@@ -1,6 +1,7 @@
 import type { BrushAssets } from '../core/brush/shapes';
 import type { GrainId, ShapeId, Stamp } from '../core/brush/types';
 import type { CompositeOp } from '../core/document/composite';
+import type { Quad } from '../core/transform/homography';
 import type { ViewTransform } from '../core/view/viewport';
 
 export type { Rgb } from '../core/brush/types';
@@ -50,6 +51,8 @@ export interface Renderer {
   readonly docHeight: number;
   /** Whether tile bytes hold premultiplied colour. */
   readonly premultipliedTiles: boolean;
+  /** Whether a lifted selection can be distorted corner by corner (otherwise only moved, scaled, rotated, flipped). */
+  readonly supportsDistort: boolean;
 
   /** Resizes the on-screen surface; sizes are CSS pixels. */
   resize(cssWidth: number, cssHeight: number, dpr: number): void;
@@ -78,6 +81,41 @@ export interface Renderer {
   readTiles(surface: string, indices: readonly number[]): Promise<Map<number, Uint8Array>>;
   /** Overwrites one tile of a surface; null clears it. */
   writeTile(surface: string, index: number, pixels: Uint8Array | null): void;
+
+  /**
+   * Replaces the stroke buffer with a prepared image the size of the
+   * document (premultiplied RGBA), as if it had been painted with `style`.
+   * Follow with `commitStroke` or `cancelStroke`. Used by fill and gradient.
+   */
+  loadStroke(style: StrokeStyle, pixels: Uint8Array): void;
+
+  /**
+   * Sets the selection (one byte per pixel, document-sized), or clears it
+   * with null. While set, strokes only land inside it and it is outlined on
+   * screen.
+   */
+  setSelection(mask: Uint8Array | null): void;
+
+  /**
+   * Lifts the selected part of a surface (the whole surface when nothing is
+   * selected) so it can be repositioned. Until `commitFloat` or
+   * `cancelFloat`, the surface is shown with that part removed and the
+   * lifted copy drawn wherever `setFloat` places it.
+   */
+  beginFloat(surface: string): void;
+  /** Draws the lifted copy's `source` rectangle (document pixels) into `quad`. */
+  setFloat(source: { x: number; y: number; w: number; h: number }, quad: Quad): void;
+  commitFloat(): void;
+  cancelFloat(): void;
+
+  /** Composited colour at a document pixel as seen on the white paper, or null outside the document. */
+  pickColor(x: number, y: number, ops: readonly CompositeOp[], revision: number): Rgb | null;
+
+  /** Reads the whole composited picture (document-sized RGBA in the backend's tile format, no paper). */
+  readPicture(ops: readonly CompositeOp[], revision: number): Promise<Uint8Array>;
+
+  /** Reads a whole surface (document-sized RGBA in the backend's tile format). */
+  readSurface(surface: string): Promise<Uint8Array>;
 
   /** Composites `ops` over nothing and stores the result in the surface `into`. */
   flatten(ops: readonly CompositeOp[], into: string): void;

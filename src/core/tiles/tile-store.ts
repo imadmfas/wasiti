@@ -59,6 +59,30 @@ export class TileStore {
     out.a += a;
   }
 
+  /** Smallest rectangle containing every pixel with any paint, or null when the surface is empty. */
+  contentBounds(): { x: number; y: number; w: number; h: number } | null {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -1;
+    let y1 = -1;
+    for (const [index, ref] of this.tiles) {
+      const raw = ref.rawNow;
+      if (!raw) continue;
+      const r = this.grid.rect(index);
+      for (let y = 0; y < r.h; y++) {
+        const row = y * r.w * 4;
+        for (let x = 0; x < r.w; x++) {
+          if (raw[row + x * 4 + 3] === 0) continue;
+          if (r.x + x < x0) x0 = r.x + x;
+          if (r.x + x > x1) x1 = r.x + x;
+          if (r.y + y < y0) y0 = r.y + y;
+          if (r.y + y > y1) y1 = r.y + y;
+        }
+      }
+    }
+    return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  }
+
   /** Average straight-alpha colour of a small patch of the given radius around a point. */
   sample(x: number, y: number, radius: number): CanvasColor {
     const sum: CanvasColor = { r: 0, g: 0, b: 0, a: 0 };

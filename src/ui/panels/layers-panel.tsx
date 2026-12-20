@@ -185,7 +185,7 @@ export function LayersPanel({ state, painter, side, onClose, onToast }: Props): 
         data-parent={row.parentId ?? ''}
         role="option"
         aria-selected={isActive}
-        onClick={() => painter.select(node.id)}
+        onClick={() => painter.selectNode(node.id)}
       >
         <button
           class="icon-btn small grip"
@@ -327,7 +327,7 @@ export function LayersPanel({ state, painter, side, onClose, onToast }: Props): 
                   hint="layers.mask.edit.hint"
                   checked={doc.editingMask}
                   onChange={(editing) => {
-                    painter.select(id, editing);
+                    painter.selectNode(id, editing);
                     if (editing) onToast('toast.maskEditing');
                   }}
                 />

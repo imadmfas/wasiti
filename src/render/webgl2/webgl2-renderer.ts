@@ -1,11 +1,12 @@
 import { GRAIN_SIZE, SHAPE_SIZE, TEXTURE_GRAINS, TEXTURE_SHAPES } from '../../core/brush/shapes';
 import type { Stamp } from '../../core/brush/types';
-import { extractTile, TileGrid } from '../../core/tiles/tile-grid';
+import { extractTile, TileGrid, type Rect } from '../../core/tiles/tile-grid';
+import { invert3, squareToQuad, type Quad } from '../../core/transform/homography';
 import type { CompositeOp } from '../../core/document/composite';
 import { BLEND_MODES, type BlendMode } from '../../core/document/model';
 import type { ViewTransform } from '../../core/view/viewport';
 import type { Renderer, RendererInit, Rgb, StrokeStyle } from '../renderer';
-import { LAYER_FS, MERGE_FS, QUAD_VS, STAMP_FS, STAMP_VS, VIEW_FS, VIEW_VS } from './shaders';
+import { FLOAT_FS, HOLE_FS, LAYER_FS, MERGE_FS, QUAD_VS, STAMP_FS, STAMP_VS, VIEW_FS, VIEW_VS } from './shaders';
 
 const FLOATS_PER_STAMP = 9;
 const MAX_BATCH = 4096;
@@ -47,6 +48,7 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram 
 export class WebGL2Renderer implements Renderer {
   readonly kind = 'webgl2' as const;
   readonly premultipliedTiles = true;
+  readonly supportsDistort = true;
   readonly docWidth: number;
   readonly docHeight: number;
   desynchronized = false;
@@ -60,6 +62,8 @@ export class WebGL2Renderer implements Renderer {
   private mergeProgram!: WebGLProgram;
   private viewProgram!: WebGLProgram;
   private layerProgram!: WebGLProgram;
+  private holeProgram!: WebGLProgram;
+  private floatProgram!: WebGLProgram;
   private stampVao!: WebGLVertexArrayObject;
   private quadVao!: WebGLVertexArrayObject;
   private instanceBuffer!: WebGLBuffer;
@@ -81,7 +85,14 @@ export class WebGL2Renderer implements Renderer {
   private belowKey = '';
   /** 1x1 transparent texture standing in for "nothing" and for unused samplers. */
   private blank!: WebGLTexture;
-  private finalImage: WebGLTexture | null = null;
+  private finalImage: Target | null = null;
+  private finalValid = false;
+  /** Selection coverage (R8), allocated when a selection is first set. */
+  private selectionTexture: WebGLTexture | null = null;
+  private hasSelection = false;
+  /** Copy of the lifted pixels while they are being repositioned. */
+  private floatSource: Target | null = null;
+  private floatActive = false;
   private finalKey = '';
   /** Bumped whenever any surface's pixels change. */
   private contentRevision = 0;
@@ -112,6 +123,11 @@ export class WebGL2Renderer implements Renderer {
     this.belowKey = '';
     this.finalKey = '';
     this.finalImage = null;
+    this.finalValid = false;
+    this.selectionTexture = null;
+    this.hasSelection = false;
+    this.floatSource = null;
+    this.floatActive = false;
     this.initResources();
     this.strokeActive = false;
     this.restoredCallback?.();
@@ -215,6 +231,8 @@ export class WebGL2Renderer implements Renderer {
     this.mergeProgram = link(gl, QUAD_VS, MERGE_FS);
     this.viewProgram = link(gl, VIEW_VS, VIEW_FS);
     this.layerProgram = link(gl, QUAD_VS, LAYER_FS);
+    this.holeProgram = link(gl, QUAD_VS, HOLE_FS);
+    this.floatProgram = link(gl, QUAD_VS, FLOAT_FS);
 
     const corners = gl.createBuffer();
     const instances = gl.createBuffer();
@@ -383,19 +401,37 @@ export class WebGL2Renderer implements Renderer {
     this.contentRevision++;
   }
 
+  /** Binds the selection for a program that has `u_selection` / `u_hasSelection`. */
+  private bindSelection(program: WebGLProgram, unit: number, enabled: boolean): void {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, (enabled && this.selectionTexture) || this.blank);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_selection'), unit);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_hasSelection'), enabled && this.selectionTexture ? 1 : 0);
+  }
+
+  /** Draws `source` scaled by `opacity` (and by the selection when asked) into `into` with the current blend state. */
+  private drawMerge(into: Target, source: WebGLTexture, opacity: number, useSelection: boolean): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, into.framebuffer);
+    gl.viewport(0, 0, this.docWidth, this.docHeight);
+    gl.useProgram(this.mergeProgram);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, source);
+    gl.uniform1i(gl.getUniformLocation(this.mergeProgram, 'u_stroke'), 0);
+    gl.uniform1f(gl.getUniformLocation(this.mergeProgram, 'u_opacity'), opacity);
+    this.bindSelection(this.mergeProgram, 1, useSelection && this.hasSelection);
+    gl.bindVertexArray(this.quadVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+  }
+
   commitStroke(): void {
     if (!this.strokeActive) return;
     this.strokeActive = false;
     const target = this.surfaces.get(this.style.target);
     if (!target) return;
     const gl = this.gl;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-    gl.viewport(0, 0, this.docWidth, this.docHeight);
-    gl.useProgram(this.mergeProgram);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.stroke.texture);
-    gl.uniform1i(gl.getUniformLocation(this.mergeProgram, 'u_stroke'), 0);
-    gl.uniform1f(gl.getUniformLocation(this.mergeProgram, 'u_opacity'), this.style.opacity);
     gl.enable(gl.BLEND);
     if (this.style.mode === 'erase') {
       // Erasing scales the target by (1 - stroke alpha) and adds nothing.
@@ -406,28 +442,111 @@ export class WebGL2Renderer implements Renderer {
     } else {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
+    this.drawMerge(target, this.stroke.texture, this.style.opacity, true);
+    gl.disable(gl.BLEND);
+    this.contentRevision++;
+  }
+
+  loadStroke(style: StrokeStyle, pixels: Uint8Array): void {
+    const gl = this.gl;
+    this.beginStroke(style);
+    gl.bindTexture(gl.TEXTURE_2D, this.stroke.texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.docWidth, this.docHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  }
+
+  setSelection(mask: Uint8Array | null): void {
+    const gl = this.gl;
+    this.hasSelection = mask !== null;
+    if (!mask) return;
+    if (!this.selectionTexture) {
+      this.selectionTexture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.selectionTexture);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, this.docWidth, this.docHeight);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_2D, this.selectionTexture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.docWidth, this.docHeight, gl.RED, gl.UNSIGNED_BYTE, mask);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  }
+
+  beginFloat(surface: string): void {
+    const source = this.surfaces.get(surface);
+    if (!source) return;
+    this.floatSource ??= this.createTarget();
+    // The lifted copy is the surface limited to the selection.
+    this.drawMerge(this.floatSource, source.texture, 1, true);
+    this.beginStroke({ ...this.style, target: surface, mode: 'paint', alphaLock: false, opacity: 1 });
+    this.floatActive = true;
+  }
+
+  setFloat(source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
+    if (!this.floatActive || !this.floatSource) return;
+    const inverse = invert3(squareToQuad(quad));
+    this.clearTarget(this.stroke);
+    if (!inverse) return;
+    const gl = this.gl;
+    const p = this.floatProgram;
+    gl.useProgram(p);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.floatSource.texture);
+    gl.uniform1i(gl.getUniformLocation(p, 'u_float'), 0);
+    const m = inverse;
+    // GLSL matrices are column-major; ours are row-major.
+    gl.uniformMatrix3fv(gl.getUniformLocation(p, 'u_inverse'), false, [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
+    gl.uniform4f(gl.getUniformLocation(p, 'u_source'), source.x, source.y, source.w, source.h);
+    gl.uniform2f(gl.getUniformLocation(p, 'u_docSize'), this.docWidth, this.docHeight);
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
+  }
+
+  commitFloat(): void {
+    if (!this.floatActive) return;
+    this.floatActive = false;
+    this.strokeActive = false;
+    const target = this.surfaces.get(this.style.target);
+    if (!target) return;
+    const gl = this.gl;
+    gl.enable(gl.BLEND);
+    // Cut the lifted part out of the surface ...
+    gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.viewport(0, 0, this.docWidth, this.docHeight);
+    gl.useProgram(this.holeProgram);
+    this.bindSelection(this.holeProgram, 0, this.hasSelection);
+    gl.bindVertexArray(this.quadVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    // ... and lay the repositioned copy over it.
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    this.drawMerge(target, this.stroke.texture, 1, false);
     gl.disable(gl.BLEND);
     this.contentRevision++;
+  }
+
+  cancelFloat(): void {
+    this.floatActive = false;
+    this.strokeActive = false;
   }
 
   cancelStroke(): void {
     this.strokeActive = false;
   }
 
-  readTiles(surface: string, indices: readonly number[]): Promise<Map<number, Uint8Array>> {
+  /**
+   * Reads a rectangle of a buffer without blocking: the read is queued behind
+   * everything drawn so far and lands in a pixel buffer, which is only mapped
+   * once the GPU reports it is done.
+   */
+  private readRect(source: Target, block: Rect): Promise<Uint8Array> {
     const gl = this.gl;
-    const source = this.surfaces.get(surface);
-    const block = this.grid.bounds(indices);
-    if (!source || !block || gl.isContextLost()) return Promise.resolve(new Map());
     const byteLength = block.w * block.h * 4;
     const buffer = gl.createBuffer();
     if (!buffer) return Promise.reject(new Error('Failed to allocate read buffer'));
-
-    // The read is queued behind everything drawn so far and lands in a pixel
-    // buffer; we only map it once the GPU says it is done, so drawing never waits.
     gl.bindFramebuffer(gl.FRAMEBUFFER, source.framebuffer);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
     gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
@@ -439,7 +558,6 @@ export class WebGL2Renderer implements Renderer {
       gl.deleteBuffer(buffer);
       return Promise.reject(new Error('fenceSync failed'));
     }
-
     return new Promise((resolve, reject) => {
       const poll = (): void => {
         if (this.disposed || gl.isContextLost()) {
@@ -464,12 +582,52 @@ export class WebGL2Renderer implements Renderer {
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         gl.deleteBuffer(buffer);
-        const out = new Map<number, Uint8Array>();
-        for (const index of indices) out.set(index, extractTile(pixels, block, this.grid.rect(index)));
-        resolve(out);
+        resolve(pixels);
       };
       setTimeout(poll, 0);
     });
+  }
+
+  readTiles(surface: string, indices: readonly number[]): Promise<Map<number, Uint8Array>> {
+    const source = this.surfaces.get(surface);
+    const block = this.grid.bounds(indices);
+    if (!source || !block || this.gl.isContextLost()) return Promise.resolve(new Map());
+    return this.readRect(source, block).then((pixels) => {
+      const out = new Map<number, Uint8Array>();
+      for (const index of indices) out.set(index, extractTile(pixels, block, this.grid.rect(index)));
+      return out;
+    });
+  }
+
+  private get whole(): Rect {
+    return { x: 0, y: 0, w: this.docWidth, h: this.docHeight };
+  }
+
+  readSurface(surface: string): Promise<Uint8Array> {
+    const source = this.surfaces.get(surface);
+    if (!source || this.gl.isContextLost()) return Promise.resolve(new Uint8Array(this.docWidth * this.docHeight * 4));
+    return this.readRect(source, this.whole);
+  }
+
+  readPicture(ops: readonly CompositeOp[], revision: number): Promise<Uint8Array> {
+    const picture = this.gl.isContextLost() ? null : this.composite(ops, revision);
+    if (!picture) return Promise.resolve(new Uint8Array(this.docWidth * this.docHeight * 4));
+    return this.readRect(picture, this.whole);
+  }
+
+  pickColor(x: number, y: number, ops: readonly CompositeOp[], revision: number): Rgb | null {
+    const px = Math.floor(x);
+    const py = Math.floor(y);
+    if (px < 0 || py < 0 || px >= this.docWidth || py >= this.docHeight) return null;
+    const gl = this.gl;
+    const picture = gl.isContextLost() ? null : this.composite(ops, revision);
+    if (!picture) return [1, 1, 1];
+    const pixel = new Uint8Array(4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, picture.framebuffer);
+    gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    // Premultiplied colour over white paper.
+    const paper = 255 - pixel[3]!;
+    return [(pixel[0]! + paper) / 255, (pixel[1]! + paper) / 255, (pixel[2]! + paper) / 255];
   }
 
   writeTile(surface: string, index: number, pixels: Uint8Array | null): void {
@@ -513,7 +671,7 @@ export class WebGL2Renderer implements Renderer {
       ['u_clip', opts.clip],
       ['u_clipMask', opts.clipMask],
       ['u_stroke', opts.strokeTarget ? this.stroke.texture : null],
-      ['u_preview', opts.strokeTarget ? this.preview.texture : null],
+      ['u_preview', opts.strokeTarget && !this.floatActive ? this.preview.texture : null],
     ];
     textures.forEach(([name, texture], unit) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
@@ -526,7 +684,8 @@ export class WebGL2Renderer implements Renderer {
     gl.uniform1i(gl.getUniformLocation(p, 'u_hasClip'), opts.clip ? 1 : 0);
     gl.uniform1i(gl.getUniformLocation(p, 'u_hasClipMask'), opts.clipMask ? 1 : 0);
     gl.uniform1i(gl.getUniformLocation(p, 'u_strokeTarget'), opts.strokeTarget);
-    gl.uniform1i(gl.getUniformLocation(p, 'u_strokeMode'), this.style.mode === 'erase' ? 2 : 1);
+    this.bindSelection(p, textures.length, opts.strokeTarget !== 0 && this.hasSelection);
+    gl.uniform1i(gl.getUniformLocation(p, 'u_strokeMode'), this.floatActive ? 3 : this.style.mode === 'erase' ? 2 : 1);
     gl.uniform1i(gl.getUniformLocation(p, 'u_alphaLock'), this.style.alphaLock ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(p, 'u_strokeOpacity'), this.style.opacity);
     gl.bindVertexArray(this.quadVao);
@@ -608,7 +767,7 @@ export class WebGL2Renderer implements Renderer {
     const result = this.runOps(ops, 0, ops.length, null, false);
     if (result) this.copy(result, target);
     else this.clearTarget(target);
-    this.finalKey = '';
+    this.finalValid = false;
     this.belowKey = '';
     this.contentRevision++;
   }
@@ -627,19 +786,19 @@ export class WebGL2Renderer implements Renderer {
     return -1;
   }
 
-  /** Composites the document and returns the texture holding the picture. */
-  private composite(ops: readonly CompositeOp[], revision: number): WebGLTexture {
+  /** Composites the document and returns the buffer holding the picture (null = empty). */
+  private composite(ops: readonly CompositeOp[], revision: number): Target | null {
     const key = `${revision}:${this.contentRevision}`;
     if (!this.strokeActive) {
-      if (this.finalKey === key && this.finalImage) return this.finalImage;
-      const result = this.runOps(ops, 0, ops.length, null, false);
-      this.finalImage = result?.texture ?? this.blank;
+      if (this.finalValid && this.finalKey === key) return this.finalImage;
+      this.finalImage = this.runOps(ops, 0, ops.length, null, false);
       this.finalKey = key;
+      this.finalValid = true;
       return this.finalImage;
     }
     // While a stroke is in progress only the painted layer and those above it
     // change, so everything below is composited once and kept.
-    this.finalKey = '';
+    this.finalValid = false;
     const step = this.strokeStep(ops);
     let start: Target | null = null;
     let from = 0;
@@ -655,13 +814,13 @@ export class WebGL2Renderer implements Renderer {
       start = this.belowCache;
       from = step;
     }
-    return (this.runOps(ops, from, ops.length, start, true) ?? start)?.texture ?? this.blank;
+    return this.runOps(ops, from, ops.length, start, true) ?? start;
   }
 
   render(view: ViewTransform, background: Rgb, ops: readonly CompositeOp[], revision: number): void {
     const gl = this.gl;
     if (gl.isContextLost()) return;
-    const image = this.composite(ops, revision);
+    const image = this.composite(ops, revision)?.texture ?? this.blank;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -681,6 +840,14 @@ export class WebGL2Renderer implements Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, image);
     gl.uniform1i(gl.getUniformLocation(p, 'u_image'), 0);
+    this.bindSelection(p, 1, this.hasSelection && !this.floatActive);
+    const pixelsPerDoc = view.scale * (this.canvas.width / this.cssWidth);
+    gl.uniform2f(
+      gl.getUniformLocation(p, 'u_texel'),
+      1 / (this.docWidth * pixelsPerDoc),
+      1 / (this.docHeight * pixelsPerDoc),
+    );
+    gl.uniform1f(gl.getUniformLocation(p, 'u_time'), (performance.now() / 1000) % 1000);
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
@@ -693,6 +860,8 @@ export class WebGL2Renderer implements Renderer {
     const gl = this.gl;
     const targets = [this.stroke, this.preview, ...this.accum, ...(this.groupPair ?? []), ...this.surfaces.values()];
     if (this.belowCache) targets.push(this.belowCache);
+    if (this.floatSource) targets.push(this.floatSource);
+    gl.deleteTexture(this.selectionTexture);
     for (const t of targets) {
       gl.deleteTexture(t.texture);
       gl.deleteFramebuffer(t.framebuffer);
@@ -701,7 +870,9 @@ export class WebGL2Renderer implements Renderer {
     gl.deleteTexture(this.blank);
     gl.deleteTexture(this.shapeTexture);
     for (const t of this.grainTextures) gl.deleteTexture(t);
-    for (const program of [this.stampProgram, this.mergeProgram, this.viewProgram, this.layerProgram]) {
+    for (const program of [
+      this.stampProgram, this.mergeProgram, this.viewProgram, this.layerProgram, this.holeProgram, this.floatProgram,
+    ]) {
       gl.deleteProgram(program);
     }
     gl.deleteBuffer(this.cornerBuffer);

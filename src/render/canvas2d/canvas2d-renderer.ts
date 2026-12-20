@@ -3,6 +3,7 @@ import type { Stamp } from '../../core/brush/types';
 import type { CompositeOp } from '../../core/document/composite';
 import type { BlendMode } from '../../core/document/model';
 import { TileGrid } from '../../core/tiles/tile-grid';
+import type { Quad } from '../../core/transform/homography';
 import type { ViewTransform } from '../../core/view/viewport';
 import type { Renderer, RendererInit, Rgb, StrokeStyle } from '../renderer';
 
@@ -46,6 +47,8 @@ function makeSurface(width: number, height: number): Surface {
 export class Canvas2DRenderer implements Renderer {
   readonly kind = 'canvas2d' as const;
   readonly premultipliedTiles = false;
+  /** A 2D canvas can only draw images through affine transforms. */
+  readonly supportsDistort = false;
   readonly docWidth: number;
   readonly docHeight: number;
   readonly desynchronized: boolean;
@@ -63,6 +66,16 @@ export class Canvas2DRenderer implements Renderer {
   private groupBuffer: Surface | null = null;
   /** A mask with the live stroke applied; allocated when first needed. */
   private maskBuffer: Surface | null = null;
+  /** Stroke and preview merged and limited to the selection; allocated when first needed. */
+  private strokeBuffer: Surface | null = null;
+  /** Selection coverage as alpha. */
+  private selection: Surface | null = null;
+  /** Dimming drawn outside the selection. */
+  private selectionShade: Surface | null = null;
+  private hasSelection = false;
+  /** Copy of the lifted pixels while they are being repositioned. */
+  private floatSource: Surface | null = null;
+  private floatActive = false;
   private pictureKey = '';
   private contentRevision = 0;
   /** Shape coverage as an opaque-white image with alpha. */
@@ -203,13 +216,46 @@ export class Canvas2DRenderer implements Renderer {
     this.contentRevision++;
   }
 
+  /** The stroke (optionally with its preview) limited to the selection. */
+  private strokeImage(withPreview: boolean): HTMLCanvasElement {
+    const preview = withPreview && this.previewDirty;
+    const clip = this.hasSelection && this.selection && !this.floatActive;
+    if (!preview && !clip) return this.stroke.canvas;
+    this.strokeBuffer ??= makeSurface(this.docWidth, this.docHeight);
+    const { canvas, ctx } = this.strokeBuffer;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(this.stroke.canvas, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    if (preview) ctx.drawImage(this.preview.canvas, 0, 0);
+    if (clip) {
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(this.selection!.canvas, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    return canvas;
+  }
+
+  /** Removes the lifted (selected) part from `ctx`, leaving the hole the float came from. */
+  private cutHole(ctx: CanvasRenderingContext2D): void {
+    if (this.hasSelection && this.selection) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.globalAlpha = 1;
+      ctx.drawImage(this.selection.canvas, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
+      ctx.clearRect(0, 0, this.docWidth, this.docHeight);
+    }
+  }
+
   /** Applies the stroke buffers to `ctx` the way a commit would. */
   private applyStroke(ctx: CanvasRenderingContext2D, withPreview: boolean): void {
+    const image = this.strokeImage(withPreview);
+    if (this.floatActive) this.cutHole(ctx);
     ctx.globalCompositeOperation =
       this.style.mode === 'erase' ? 'destination-out' : this.style.alphaLock ? 'source-atop' : 'source-over';
     ctx.globalAlpha = this.style.opacity;
-    ctx.drawImage(this.stroke.canvas, 0, 0);
-    if (withPreview && this.previewDirty) ctx.drawImage(this.preview.canvas, 0, 0);
+    ctx.drawImage(image, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
   }
@@ -225,6 +271,121 @@ export class Canvas2DRenderer implements Renderer {
 
   cancelStroke(): void {
     this.strokeActive = false;
+  }
+
+  loadStroke(style: StrokeStyle, pixels: Uint8Array): void {
+    this.beginStroke(style);
+    // Canvas image data is not premultiplied.
+    const image = this.stroke.ctx.createImageData(this.docWidth, this.docHeight);
+    const out = image.data;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const a = pixels[i + 3]!;
+      if (a === 0) continue;
+      const k = 255 / a;
+      out[i] = pixels[i]! * k;
+      out[i + 1] = pixels[i + 1]! * k;
+      out[i + 2] = pixels[i + 2]! * k;
+      out[i + 3] = a;
+    }
+    this.stroke.ctx.putImageData(image, 0, 0);
+  }
+
+  setSelection(mask: Uint8Array | null): void {
+    this.hasSelection = mask !== null;
+    if (!mask) return;
+    this.selection ??= makeSurface(this.docWidth, this.docHeight);
+    this.selectionShade ??= makeSurface(this.docWidth, this.docHeight);
+    const image = this.selection.ctx.createImageData(this.docWidth, this.docHeight);
+    for (let i = 0; i < mask.length; i++) image.data[i * 4 + 3] = mask[i]!;
+    this.selection.ctx.putImageData(image, 0, 0);
+    const shade = this.selectionShade.ctx;
+    shade.globalCompositeOperation = 'source-over';
+    shade.clearRect(0, 0, this.docWidth, this.docHeight);
+    shade.fillStyle = 'rgba(20, 30, 60, 0.32)';
+    shade.fillRect(0, 0, this.docWidth, this.docHeight);
+    shade.globalCompositeOperation = 'destination-out';
+    shade.drawImage(this.selection.canvas, 0, 0);
+    shade.globalCompositeOperation = 'source-over';
+  }
+
+  beginFloat(surface: string): void {
+    const source = this.surfaces.get(surface);
+    if (!source) return;
+    this.floatSource ??= makeSurface(this.docWidth, this.docHeight);
+    const ctx = this.floatSource.ctx;
+    ctx.globalCompositeOperation = 'copy';
+    ctx.drawImage(source.canvas, 0, 0);
+    if (this.hasSelection && this.selection) {
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(this.selection.canvas, 0, 0);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    this.beginStroke({ ...this.style, target: surface, mode: 'paint', alphaLock: false, opacity: 1 });
+    this.floatActive = true;
+  }
+
+  setFloat(source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
+    if (!this.floatActive || !this.floatSource) return;
+    const ctx = this.stroke.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.docWidth, this.docHeight);
+    // Affine map of the source rectangle onto the quad's first three corners.
+    const [p0, p1, , p3] = quad;
+    ctx.setTransform(
+      (p1.x - p0.x) / source.w, (p1.y - p0.y) / source.w,
+      (p3.x - p0.x) / source.h, (p3.y - p0.y) / source.h,
+      p0.x, p0.y,
+    );
+    ctx.drawImage(this.floatSource.canvas, source.x, source.y, source.w, source.h, 0, 0, source.w, source.h);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  commitFloat(): void {
+    if (!this.floatActive) return;
+    const target = this.surfaces.get(this.style.target);
+    if (target) this.applyStroke(target.ctx, false);
+    this.floatActive = false;
+    this.strokeActive = false;
+    this.contentRevision++;
+  }
+
+  cancelFloat(): void {
+    this.floatActive = false;
+    this.strokeActive = false;
+  }
+
+  private whole(canvas: Surface): Uint8Array {
+    const image = canvas.ctx.getImageData(0, 0, this.docWidth, this.docHeight);
+    return new Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
+  }
+
+  readSurface(surface: string): Promise<Uint8Array> {
+    const source = this.surfaces.get(surface);
+    return Promise.resolve(source ? this.whole(source) : new Uint8Array(this.docWidth * this.docHeight * 4));
+  }
+
+  private ensurePicture(ops: readonly CompositeOp[], revision: number): void {
+    const key = this.strokeActive ? '' : `${revision}:${this.contentRevision}`;
+    if (key === '' || key !== this.pictureKey) {
+      this.runOps(ops, this.picture, true);
+      this.pictureKey = key;
+    }
+  }
+
+  readPicture(ops: readonly CompositeOp[], revision: number): Promise<Uint8Array> {
+    this.ensurePicture(ops, revision);
+    return Promise.resolve(this.whole(this.picture));
+  }
+
+  pickColor(x: number, y: number, ops: readonly CompositeOp[], revision: number): Rgb | null {
+    const px = Math.floor(x);
+    const py = Math.floor(y);
+    if (px < 0 || py < 0 || px >= this.docWidth || py >= this.docHeight) return null;
+    this.ensurePicture(ops, revision);
+    const [r, g, b, a] = this.picture.ctx.getImageData(px, py, 1, 1).data as unknown as [number, number, number, number];
+    const alpha = a / 255;
+    const over = (c: number): number => (c / 255) * alpha + (1 - alpha);
+    return [over(r), over(g), over(b)];
   }
 
   readTiles(surface: string, indices: readonly number[]): Promise<Map<number, Uint8Array>> {
@@ -336,11 +497,7 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   render(view: ViewTransform, background: Rgb, ops: readonly CompositeOp[], revision: number): void {
-    const key = this.strokeActive ? '' : `${revision}:${this.contentRevision}`;
-    if (key === '' || key !== this.pictureKey) {
-      this.runOps(ops, this.picture, true);
-      this.pictureKey = key;
-    }
+    this.ensurePicture(ops, revision);
     const ctx = this.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -352,12 +509,14 @@ export class Canvas2DRenderer implements Renderer {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, this.docWidth, this.docHeight);
     ctx.drawImage(this.picture.canvas, 0, 0);
+    if (this.hasSelection && this.selectionShade && !this.floatActive) ctx.drawImage(this.selectionShade.canvas, 0, 0);
   }
 
   dispose(): void {
     const all = [
       this.stroke, this.preview, this.picture, this.scratch, this.mask, this.sprite,
-      this.groupBuffer, this.maskBuffer, ...this.surfaces.values(),
+      this.groupBuffer, this.maskBuffer, this.strokeBuffer, this.selection, this.selectionShade, this.floatSource,
+      ...this.surfaces.values(),
     ];
     for (const s of all) {
       if (s) {

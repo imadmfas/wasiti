@@ -67,15 +67,49 @@ void main() {
   gl_Position = vec4(a_corner, 0.0, 1.0);
 }`;
 
-/** Writes the stroke buffer scaled by the stroke opacity (used to merge into the layer). */
+/** Writes the stroke buffer scaled by the stroke opacity and limited to the selection (merges into a surface). */
 export const MERGE_FS = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_stroke;
+uniform sampler2D u_selection;
+uniform bool u_hasSelection;
 uniform float u_opacity;
 out vec4 o_color;
 void main() {
-  o_color = texture(u_stroke, v_uv) * u_opacity;
+  float inside = u_hasSelection ? texture(u_selection, v_uv).r : 1.0;
+  o_color = texture(u_stroke, v_uv) * (u_opacity * inside);
+}`;
+
+/** Outputs how much of each pixel is selected, as alpha (1 everywhere without a selection). */
+export const HOLE_FS = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_selection;
+uniform bool u_hasSelection;
+out vec4 o_color;
+void main() {
+  o_color = vec4(u_hasSelection ? texture(u_selection, v_uv).r : 1.0);
+}`;
+
+/** Draws a lifted image through a projective transform: each document pixel looks up where it came from. */
+export const FLOAT_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_float;
+uniform mat3 u_inverse;     // document px -> unit square of the source rectangle
+uniform vec4 u_source;      // source rectangle (x, y, w, h), document px
+uniform vec2 u_docSize;
+out vec4 o_color;
+void main() {
+  vec3 p = u_inverse * vec3(gl_FragCoord.xy, 1.0);
+  vec2 st = p.xy / p.z;
+  if (p.z <= 0.0 || st.x < 0.0 || st.y < 0.0 || st.x > 1.0 || st.y > 1.0) {
+    o_color = vec4(0.0);
+    return;
+  }
+  // Keep samples half a texel inside the rectangle so neighbours outside it do not bleed in.
+  vec2 pixel = clamp(u_source.xy + st * u_source.zw, u_source.xy + 0.5, u_source.xy + u_source.zw - 0.5);
+  o_color = textureLod(u_float, pixel / u_docSize, 0.0);
 }`;
 
 export const VIEW_VS = `#version 300 es
@@ -94,15 +128,33 @@ void main() {
   gl_Position = vec4(screen.x / u_viewSize.x * 2.0 - 1.0, 1.0 - screen.y / u_viewSize.y * 2.0, 0.0, 1.0);
 }`;
 
-/** Shows the composited document on white paper. */
+/** Shows the composited document on white paper, with the selection dimmed outside and outlined. */
 export const VIEW_FS = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_image;
+uniform sampler2D u_selection;
+uniform bool u_hasSelection;
+uniform vec2 u_texel;     // size of one screen pixel in document uv
+uniform float u_time;     // seconds
 out vec4 o_color;
 void main() {
   vec4 image = texture(u_image, v_uv);
-  o_color = vec4(image.rgb + vec3(1.0 - image.a), 1.0);
+  vec3 rgb = image.rgb + vec3(1.0 - image.a);
+  if (u_hasSelection) {
+    float m = texture(u_selection, v_uv).r;
+    rgb = mix(rgb * 0.7 + vec3(0.04, 0.06, 0.11), rgb, m);
+    vec2 d = u_texel * 1.5;
+    float a = step(0.5, texture(u_selection, v_uv + vec2(d.x, 0.0)).r);
+    float b = step(0.5, texture(u_selection, v_uv - vec2(d.x, 0.0)).r);
+    float c = step(0.5, texture(u_selection, v_uv + vec2(0.0, d.y)).r);
+    float e = step(0.5, texture(u_selection, v_uv - vec2(0.0, d.y)).r);
+    if (max(max(a, b), max(c, e)) != min(min(a, b), min(c, e))) {
+      // Marching ants: alternating dark and light dashes that drift over time.
+      rgb = vec3(step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) / 8.0 + u_time)));
+    }
+  }
+  o_color = vec4(rgb, 1.0);
 }`;
 
 /**
@@ -127,7 +179,9 @@ uniform bool u_hasMask;
 uniform bool u_hasClip;
 uniform bool u_hasClipMask;
 uniform int u_strokeTarget;    // 0 = none, 1 = this layer, 2 = this layer's mask
-uniform int u_strokeMode;      // 1 = paint, 2 = erase
+uniform int u_strokeMode;      // 1 = paint, 2 = erase, 3 = lifted copy being repositioned
+uniform sampler2D u_selection;
+uniform bool u_hasSelection;
 uniform bool u_alphaLock;
 uniform float u_strokeOpacity;
 out vec4 o_color;
@@ -169,6 +223,13 @@ void main() {
     vec4 s = texture(u_stroke, v_uv);
     vec4 p = texture(u_preview, v_uv);
     stroke = (s + p * (1.0 - s.a)) * u_strokeOpacity;
+    float selected = u_hasSelection ? texture(u_selection, v_uv).r : 1.0;
+    if (u_strokeMode == 3) {
+      // The lifted part leaves a hole behind; the copy is drawn where it now sits.
+      src *= 1.0 - selected;
+    } else {
+      stroke *= selected;
+    }
   }
   if (u_strokeTarget == 1) {
     if (u_strokeMode == 2) src *= 1.0 - stroke.a;

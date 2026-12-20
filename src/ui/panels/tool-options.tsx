@@ -1,0 +1,252 @@
+import { signal } from '@preact/signals';
+import type { ComponentChildren, JSX } from 'preact';
+import type { Painter, PainterState, StrokeTarget } from '../../app/painter';
+import type { GradientKind } from '../../core/fill/gradient';
+import type { CombineMode } from '../../core/selection/mask';
+import { flipQuad, rectQuad } from '../../core/transform/homography';
+import { num, t, type MessageKey } from '../../i18n';
+import { settings, updateSettings, type SelectShape } from '../../storage/settings';
+import { Icon } from '../components/icon';
+
+/** Folded options leave the paper free on small screens; the choice lasts for the session. */
+const folded = signal(false);
+
+function Strip(props: { label: MessageKey; children: ComponentChildren }): JSX.Element {
+  const isFolded = folded.value;
+  return (
+    <div class={isFolded ? 'tool-options folded' : 'tool-options'} role="toolbar" aria-label={t(props.label)}>
+      <button
+        class="icon-btn fold"
+        aria-expanded={!isFolded}
+        aria-label={t(isFolded ? 'options.show' : 'options.hide')}
+        title={t(isFolded ? 'options.show' : 'options.hide')}
+        onClick={() => (folded.value = !isFolded)}
+      >
+        <Icon name="chevron" />
+      </button>
+      {isFolded ? <span class="fold-label">{t(props.label)}</span> : props.children}
+    </div>
+  );
+}
+
+function Segmented<T extends string>(props: {
+  label: MessageKey;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: MessageKey }>;
+  onChange: (value: T) => void;
+}): JSX.Element {
+  return (
+    <div class="segmented" role="group" aria-label={t(props.label)}>
+      {props.options.map((option) => (
+        <button key={option.value} aria-pressed={props.value === option.value} onClick={() => props.onChange(option.value)}>
+          {t(option.label)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function OptionSlider(props: {
+  label: MessageKey;
+  value: number;
+  max: number;
+  format: (value: number) => string;
+  onChange: (value: number) => void;
+}): JSX.Element {
+  return (
+    <label class="option-slider">
+      <span>{t(props.label)}</span>
+      <input
+        type="range"
+        min={0}
+        max={props.max}
+        step={1}
+        value={props.value}
+        onInput={(e) => props.onChange(Number(e.currentTarget.value))}
+      />
+      <output class="ltr">{props.format(props.value)}</output>
+    </label>
+  );
+}
+
+const percent = (v: number): string => t('unit.percent', { value: num(v) });
+const pixels = (v: number): string => t('unit.px', { value: num(v) });
+
+/** Tolerance, gap closing and sampling source, shared by the fill tool and the magic wand. */
+function FloodOptions({ withGap }: { withGap: boolean }): JSX.Element {
+  const s = settings.value;
+  return (
+    <>
+      <OptionSlider
+        label="fill.tolerance"
+        value={Math.round(s.fillTolerance * 100)}
+        max={100}
+        format={percent}
+        onChange={(v) => updateSettings({ fillTolerance: v / 100 })}
+      />
+      {withGap && (
+        <OptionSlider
+          label="fill.gap"
+          value={s.fillGap}
+          max={20}
+          format={pixels}
+          onChange={(fillGap) => updateSettings({ fillGap })}
+        />
+      )}
+      <button class="chip" aria-pressed={s.fillAllLayers} onClick={() => updateSettings({ fillAllLayers: !s.fillAllLayers })}>
+        {t('fill.allLayers')}
+      </button>
+    </>
+  );
+}
+
+interface Props {
+  state: PainterState;
+  painter: Painter;
+  onToast: (key: MessageKey) => void;
+  onBlocked: (target: StrokeTarget) => void;
+}
+
+/** Options strip for the fill, gradient and selection tools. */
+export function ToolOptions({ state, painter, onToast, onBlocked }: Props): JSX.Element | null {
+  const s = settings.value;
+  if (s.tool === 'fill') {
+    return (
+      <Strip label="tool.fill">
+        <FloodOptions withGap />
+      </Strip>
+    );
+  }
+  if (s.tool === 'gradient') {
+    return (
+      <Strip label="tool.gradient">
+        <Segmented<GradientKind>
+          label="gradient.kind"
+          value={s.gradientKind}
+          options={[
+            { value: 'linear', label: 'gradient.linear' },
+            { value: 'radial', label: 'gradient.radial' },
+          ]}
+          onChange={(gradientKind) => updateSettings({ gradientKind })}
+        />
+        <Segmented<'transparent' | 'previous'>
+          label="gradient.end"
+          value={s.gradientToTransparent ? 'transparent' : 'previous'}
+          options={[
+            { value: 'transparent', label: 'gradient.toTransparent' },
+            { value: 'previous', label: 'gradient.toPrevious' },
+          ]}
+          onChange={(end) => updateSettings({ gradientToTransparent: end === 'transparent' })}
+        />
+        <p class="hint">{t('gradient.hint')}</p>
+      </Strip>
+    );
+  }
+  if (s.tool === 'select') {
+    const needSelection = (action: () => void) => () => {
+      if (state.hasSelection) action();
+      else onToast('toast.nothingSelected');
+    };
+    return (
+      <Strip label="tool.select">
+        <Segmented<SelectShape>
+          label="select.shape"
+          value={s.selectShape}
+          options={[
+            { value: 'rect', label: 'select.rect' },
+            { value: 'ellipse', label: 'select.ellipse' },
+            { value: 'lasso', label: 'select.lasso' },
+            { value: 'wand', label: 'select.wand' },
+          ]}
+          onChange={(selectShape) => updateSettings({ selectShape })}
+        />
+        <Segmented<CombineMode>
+          label="select.mode"
+          value={s.selectMode}
+          options={[
+            { value: 'replace', label: 'select.replace' },
+            { value: 'add', label: 'select.add' },
+            { value: 'subtract', label: 'select.subtract' },
+          ]}
+          onChange={(selectMode) => updateSettings({ selectMode })}
+        />
+        {s.selectShape === 'wand' && <FloodOptions withGap={false} />}
+        <button class="btn" onClick={() => painter.invertSelection()}>
+          {t('select.invert')}
+        </button>
+        <OptionSlider
+          label="select.featherRadius"
+          value={s.featherRadius}
+          max={60}
+          format={pixels}
+          onChange={(featherRadius) => updateSettings({ featherRadius })}
+        />
+        <button class="btn" onClick={needSelection(() => painter.featherSelection(s.featherRadius))}>
+          {t('select.feather')}
+        </button>
+        <button
+          class="btn"
+          onClick={needSelection(() => onBlocked(painter.eraseSelection()))}
+        >
+          {t('select.erase')}
+        </button>
+        <button class="btn" onClick={needSelection(() => painter.deselect())}>
+          {t('select.none')}
+        </button>
+      </Strip>
+    );
+  }
+  return null;
+}
+
+interface TransformProps {
+  state: PainterState;
+  painter: Painter;
+  mode: 'free' | 'distort';
+  canDistort: boolean;
+  onMode: (mode: 'free' | 'distort') => void;
+  onToast: (key: MessageKey) => void;
+}
+
+/** Controls shown while part of a layer is lifted for repositioning. */
+export function TransformBar({ state, painter, mode, canDistort, onMode, onToast }: TransformProps): JSX.Element | null {
+  const transform = state.transform;
+  if (!transform) return null;
+  return (
+    <div class="tool-options" role="toolbar" aria-label={t('tool.transform')}>
+      <Segmented<'free' | 'distort'>
+        label="transform.mode"
+        value={mode}
+        options={[
+          { value: 'free', label: 'transform.free' },
+          { value: 'distort', label: 'transform.distort' },
+        ]}
+        onChange={(next) => {
+          if (next === 'distort' && !canDistort) onToast('transform.distortUnavailable');
+          else onMode(next);
+        }}
+      />
+      <button class="btn" onClick={() => painter.setTransformQuad(flipQuad(transform.quad, 'horizontal'))}>
+        {t('transform.flipH')}
+      </button>
+      <button class="btn" onClick={() => painter.setTransformQuad(flipQuad(transform.quad, 'vertical'))}>
+        {t('transform.flipV')}
+      </button>
+      <button
+        class="btn"
+        onClick={() => {
+          const { x, y, w, h } = transform.source;
+          painter.setTransformQuad(rectQuad(x, y, w, h));
+        }}
+      >
+        {t('transform.reset')}
+      </button>
+      <button class="btn" onClick={() => painter.cancelTransform()}>
+        {t('transform.cancel')}
+      </button>
+      <button class="btn primary" onClick={() => painter.commitTransform()}>
+        {t('transform.apply')}
+      </button>
+    </div>
+  );
+}

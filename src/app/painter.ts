@@ -1,4 +1,10 @@
 import type { CanvasColor } from '../core/brush/mixing';
+import type { Rgb } from '../core/brush/types';
+import { maskBounds, type FloodOptions } from '../core/fill/flood';
+import { coverageToPixels, gradientPixels, type GradientKind } from '../core/fill/gradient';
+import { combine, feather, invert, type CombineMode } from '../core/selection/mask';
+import { quadBounds, rectQuad, type Quad } from '../core/transform/homography';
+import type { Point } from '../core/view/viewport';
 import { compositePlan, type CompositeOp } from '../core/document/composite';
 import { layerBudget, type LayerBudget } from '../core/document/limits';
 import {
@@ -28,7 +34,8 @@ import { isBlank, TileGrid } from '../core/tiles/tile-grid';
 import { TileStore } from '../core/tiles/tile-store';
 import { History, type HistoryEntry, type TileChange } from '../core/undo/history';
 import { TileRef, type TileCodec } from '../core/undo/tile-ref';
-import type { Renderer } from '../render/renderer';
+import type { Renderer, StrokeStyle } from '../render/renderer';
+import type { FloodService } from './flood-service';
 
 /** Undo depth. The requirement is at least 100 steps. */
 export const MAX_UNDO_STEPS = 128;
@@ -47,18 +54,31 @@ export interface PainterState {
   budget: LayerBudget;
   /** Per-surface counter that changes when the surface's pixels change (drives thumbnails). */
   pixelVersions: Readonly<Record<string, number>>;
+  hasSelection: boolean;
+  /** Set while part of a layer is lifted for repositioning. */
+  transform: TransformState | null;
 }
+
+export interface TransformState {
+  /** Rectangle the lifted pixels came from, document pixels. */
+  source: { x: number; y: number; w: number; h: number };
+  quad: Quad;
+}
+
+/** What flood-based tools look at: the visible picture or the active layer alone. */
+export type FillReference = 'all' | 'layer';
 
 /** Where the next stroke would land, or why it cannot. */
 export type StrokeTarget =
   | { ok: true; surface: string; alphaLock: boolean; onMask: boolean }
-  | { ok: false; reason: 'locked' | 'hidden' | 'group' | 'busy' };
+  | { ok: false; reason: 'locked' | 'hidden' | 'group' | 'busy' | 'transform' };
 
 export interface PainterOptions {
   tileSize: number;
   codec: TileCodec | null;
   deviceMemoryGb: number | undefined;
   firstLayerName: string;
+  flood: FloodService;
   onState: (state: PainterState) => void;
   onRepaint: () => void;
 }
@@ -86,6 +106,10 @@ export class Painter {
   private restoring = 0;
   /** Document as it was when a slider drag began, so the drag is one undo step. */
   private patchStart: DocState | null = null;
+  private selection: Uint8Array | null = null;
+  private transform: (TransformState & { surface: string }) | null = null;
+  /** Counts flood fills in flight; strokes wait so they cannot race the fill's result. */
+  private working = 0;
 
   constructor(
     private readonly renderer: Renderer,
@@ -110,6 +134,8 @@ export class Painter {
       surfaceCount: surfaceIds(this.doc).length,
       budget: this.budget,
       pixelVersions: { ...this.pixelVersions },
+      hasSelection: this.selection !== null,
+      transform: this.transform && { source: this.transform.source, quad: this.transform.quad },
     };
   }
 
@@ -120,7 +146,7 @@ export class Painter {
 
   /** True while undo or redo is rewriting the canvas; new strokes must wait. */
   get blocked(): boolean {
-    return this.restoring > 0;
+    return this.restoring > 0 || this.working > 0;
   }
 
   /** Whether another layer or mask fits in the device's budget. */
@@ -177,7 +203,8 @@ export class Painter {
 
   /** Where a stroke started now would go. */
   strokeTarget(): StrokeTarget {
-    if (this.restoring > 0) return { ok: false, reason: 'busy' };
+    if (this.transform) return { ok: false, reason: 'transform' };
+    if (this.restoring > 0 || this.working > 0) return { ok: false, reason: 'busy' };
     const block = paintBlock(this.doc, this.doc.activeId);
     if (block) return { ok: false, reason: block };
     const layer = activeLayer(this.doc)!;
@@ -256,6 +283,8 @@ export class Painter {
   }
 
   private step(direction: 'undo' | 'redo'): void {
+    // History cannot move while pixels are lifted out of a layer.
+    if (this.transform) return;
     this.restoring++;
     this.enqueue(async () => {
       try {
@@ -308,7 +337,7 @@ export class Painter {
     this.restructure(addGroup(this.doc, name));
   }
 
-  select(id: string, editingMask = false): void {
+  selectNode(id: string, editingMask = false): void {
     // Selection is not an undoable action.
     const next = setActive(this.doc, id, editingMask);
     if (next.activeId !== this.doc.activeId || next.editingMask !== this.doc.editingMask) this.setDoc(next);
@@ -471,6 +500,211 @@ export class Painter {
       this.history.push({ changes, docBefore, docAfter: next });
     });
     return true;
+  }
+
+  // ---- selection ----------------------------------------------------------
+
+  private setSelection(mask: Uint8Array | null): void {
+    this.selection = mask;
+    this.renderer.setSelection(mask);
+    this.publish();
+    this.options.onRepaint();
+  }
+
+  /** Combines a rasterised shape with the selection. */
+  select(shape: Uint8Array, mode: CombineMode): void {
+    this.setSelection(combine(this.selection, shape, mode));
+  }
+
+  deselect(): void {
+    if (this.selection) this.setSelection(null);
+  }
+
+  invertSelection(): void {
+    this.setSelection(invert(this.selection, this.grid.width * this.grid.height));
+  }
+
+  featherSelection(radius: number): void {
+    if (this.selection) this.setSelection(feather(this.selection, this.grid.width, this.grid.height, radius));
+  }
+
+  private referencePixels(reference: FillReference, surface: string): Promise<Uint8Array> {
+    return reference === 'all'
+      ? this.renderer.readPicture(this.plan, this.planRevision)
+      : this.renderer.readSurface(surface);
+  }
+
+  /** Magic wand: selects the connected area of similar colour around a point. */
+  async selectByColor(point: Point, options: FloodOptions, reference: FillReference, mode: CombineMode): Promise<void> {
+    const layer = activeLayer(this.doc);
+    if (!layer) return;
+    this.working++;
+    try {
+      const pixels = await this.referencePixels(reference, layer.id);
+      const mask = await this.options.flood(pixels, this.grid.width, this.grid.height, point.x, point.y, options, false);
+      if (mask) this.select(mask, mode);
+    } finally {
+      this.working--;
+    }
+  }
+
+  // ---- fill, gradient ------------------------------------------------------
+
+  /** Style for an image laid onto the stroke target as if painted in one go. */
+  private flatStyle(target: Extract<StrokeTarget, { ok: true }>, mode: 'paint' | 'erase', opacity: number): StrokeStyle {
+    return {
+      target: target.surface,
+      mode,
+      alphaLock: target.alphaLock,
+      opacity,
+      shape: 'round',
+      hardness: 1,
+      grain: 'none',
+      grainScale: 256,
+      grainStrength: 0,
+    };
+  }
+
+  /** Lays prepared pixels onto the target and records the affected tiles. */
+  private stamp(style: StrokeStyle, pixels: Uint8Array, box: { x: number; y: number; w: number; h: number }): void {
+    this.renderer.loadStroke(style, pixels);
+    this.renderer.commitStroke();
+    const touched = new Set<number>();
+    this.grid.addTilesInBox(box.x, box.y, box.x + box.w - 1, box.y + box.h - 1, touched);
+    this.options.onRepaint();
+    this.commitStroke(style.target, touched);
+  }
+
+  /**
+   * Flood fill at a point with the given colour. Resolves to false when
+   * there was nothing to fill (outside the canvas or blocked).
+   */
+  async fill(
+    point: Point,
+    color: Rgb,
+    opacity: number,
+    options: FloodOptions,
+    reference: FillReference,
+  ): Promise<StrokeTarget> {
+    const target = this.strokeTarget();
+    if (!target.ok) return target;
+    this.working++;
+    try {
+      const pixels = await this.referencePixels(target.onMask ? 'layer' : reference, target.surface);
+      // Reaching under outlines only makes sense when they sit on other layers.
+      const expand = reference === 'all' && !target.onMask;
+      const mask = await this.options.flood(pixels, this.grid.width, this.grid.height, point.x, point.y, { ...options, within: this.selection }, expand);
+      const box = mask && maskBounds(mask, this.grid.width, this.grid.height);
+      if (mask && box) {
+        this.stamp(this.flatStyle(target, 'paint', opacity), coverageToPixels(mask, target.onMask ? [1, 1, 1] : color), box);
+      }
+    } finally {
+      this.working--;
+    }
+    return target;
+  }
+
+  /** True when the point may be painted: inside the selection, or anywhere when nothing is selected. */
+  selectionCovers(point: Point): boolean {
+    if (!this.selection) return true;
+    const x = Math.floor(point.x);
+    const y = Math.floor(point.y);
+    if (x < 0 || y < 0 || x >= this.grid.width || y >= this.grid.height) return false;
+    return this.selection[y * this.grid.width + x]! > 0;
+  }
+
+  /** Draws a gradient across the target (limited to the selection when there is one). */
+  gradient(a: Point, b: Point, kind: GradientKind, from: Rgb, to: Rgb | null, opacity: number): StrokeTarget {
+    const target = this.strokeTarget();
+    if (!target.ok) return target;
+    const { width, height } = this.grid;
+    const pixels = gradientPixels(width, height, a, b, kind, from, to);
+    this.stamp(this.flatStyle(target, 'paint', opacity), pixels, { x: 0, y: 0, w: width, h: height });
+    return target;
+  }
+
+  /** Erases what is inside the selection on the target. */
+  eraseSelection(): StrokeTarget {
+    const target = this.strokeTarget();
+    if (!target.ok || !this.selection) return target;
+    const { width, height } = this.grid;
+    const box = maskBounds(this.selection, width, height);
+    if (box) {
+      const style = { ...this.flatStyle(target, 'erase', 1), alphaLock: false };
+      this.stamp(style, new Uint8Array(width * height * 4).fill(255), box);
+    }
+    return target;
+  }
+
+  /** Composited colour under a document point, as seen on the paper. */
+  pickColor(point: Point): Rgb | null {
+    return this.renderer.pickColor(point.x, point.y, this.plan, this.planRevision);
+  }
+
+  // ---- transform -----------------------------------------------------------
+
+  /**
+   * Lifts the selected part of the active layer (all of it when nothing is
+   * selected) for repositioning. Returns why it could not, if so.
+   */
+  beginTransform(): 'ok' | 'empty' | 'locked' | 'hidden' | 'group' | 'busy' {
+    if (this.transform || this.restoring > 0 || this.working > 0) return 'busy';
+    const block = paintBlock(this.doc, this.doc.activeId);
+    if (block) return block;
+    const layer = activeLayer(this.doc)!;
+    const content = this.stores.get(layer.id)?.contentBounds();
+    if (!content) return 'empty';
+    let source = content;
+    if (this.selection) {
+      const sel = maskBounds(this.selection, this.grid.width, this.grid.height);
+      if (!sel) return 'empty';
+      const x0 = Math.max(content.x, sel.x);
+      const y0 = Math.max(content.y, sel.y);
+      const x1 = Math.min(content.x + content.w, sel.x + sel.w);
+      const y1 = Math.min(content.y + content.h, sel.y + sel.h);
+      if (x1 <= x0 || y1 <= y0) return 'empty';
+      source = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    }
+    this.renderer.beginFloat(layer.id);
+    this.transform = { surface: layer.id, source, quad: rectQuad(source.x, source.y, source.w, source.h) };
+    this.renderer.setFloat(source, this.transform.quad);
+    this.publish();
+    this.options.onRepaint();
+    return 'ok';
+  }
+
+  setTransformQuad(quad: Quad): void {
+    if (!this.transform) return;
+    this.transform = { ...this.transform, quad };
+    this.renderer.setFloat(this.transform.source, quad);
+    this.publish();
+    this.options.onRepaint();
+  }
+
+  cancelTransform(): void {
+    if (!this.transform) return;
+    this.renderer.cancelFloat();
+    this.transform = null;
+    this.publish();
+    this.options.onRepaint();
+  }
+
+  commitTransform(): void {
+    const transform = this.transform;
+    if (!transform) return;
+    this.renderer.commitFloat();
+    this.transform = null;
+    // Where the pixels were, and where they are now.
+    const touched = new Set<number>();
+    for (const [index] of this.stores.get(transform.surface)?.entries() ?? []) touched.add(index);
+    const box = quadBounds(transform.quad);
+    this.grid.addTilesInBox(box.x0 - 1, box.y0 - 1, box.x1 + 1, box.y1 + 1, touched);
+    // The selection described the old position; it no longer applies.
+    this.selection = null;
+    this.renderer.setSelection(null);
+    this.publish();
+    this.options.onRepaint();
+    this.commitStroke(transform.surface, touched);
   }
 
   /** Recreates every surface from the CPU copy after the renderer lost its context. */

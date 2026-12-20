@@ -1,27 +1,39 @@
 import type { JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Painter, type PainterState } from '../../app/painter';
+import { createFloodService } from '../../app/flood-service';
+import { Painter, type PainterState, type StrokeTarget } from '../../app/painter';
 import { findBrush } from '../../core/brush/presets';
 import { brushAssets } from '../../core/brush/shapes';
 import type { Rgb, ToolMode } from '../../core/brush/types';
+import { pushRecent, rgbToHex, sameColor } from '../../core/color/convert';
 import { clamp, monotoneCurve } from '../../core/math/curve';
+import { ellipseMask, polygonMask, rectMask } from '../../core/selection/mask';
 import { TILE_SIZE } from '../../core/tiles/tile-grid';
-import { fitView, rotationDegrees, type ViewTransform } from '../../core/view/viewport';
+import {
+  docToScreen,
+  fitView,
+  rotationDegrees,
+  screenToDoc,
+  type Point,
+  type ViewTransform,
+} from '../../core/view/viewport';
 import { num, t, type MessageKey } from '../../i18n';
-import { CanvasInput } from '../../input/canvas-input';
+import { CanvasInput, type RawSample } from '../../input/canvas-input';
 import { isIOS, isStandalone } from '../../platform/env';
 import { createRenderer } from '../../render/create';
 import { createDeflateCodec } from '../../storage/deflate';
-import { settings, updateSettings } from '../../storage/settings';
+import { settings, updateSettings, type AppTool } from '../../storage/settings';
 import { BrushStroke } from '../../tools/brush-stroke';
+import { cssColor } from '../color-css';
 import { ConfirmDialog } from '../components/dialog';
 import { Icon, type IconName } from '../components/icon';
+import { TransformOverlay } from '../components/transform-overlay';
 import { VSlider } from '../components/vslider';
-import { cssColor, paletteColor } from '../palette';
 import { BrushPanel, brushName } from '../panels/brush-panel';
 import { ColorPanel } from '../panels/color-panel';
 import { LayersPanel } from '../panels/layers-panel';
 import { SettingsPanel } from '../panels/settings-panel';
+import { ToolOptions, TransformBar } from '../panels/tool-options';
 
 /** Default document size; canvas presets arrive with the gallery. */
 const DOC_SIZE = 2048;
@@ -31,17 +43,40 @@ const BACKGROUND: Record<'dark' | 'light', Rgb> = {
 };
 const MIN_BRUSH = 1;
 const MAX_BRUSH = 240;
+/** Holding still this long picks the colour under the pointer. */
+const LONG_PRESS_MS = 480;
+/** Movement (CSS px) that turns a press into a drag. */
+const DRAG_SLOP = 8;
 
 const sizeToPosition = (v: number): number => Math.log(v / MIN_BRUSH) / Math.log(MAX_BRUSH / MIN_BRUSH);
 const positionToSize = (p: number): number => MIN_BRUSH * Math.pow(MAX_BRUSH / MIN_BRUSH, p);
 
-const TOOLS: ReadonlyArray<{ mode: ToolMode; icon: IconName; label: MessageKey }> = [
+const TOOLS: ReadonlyArray<{ mode: AppTool; icon: IconName; label: MessageKey }> = [
   { mode: 'paint', icon: 'brush', label: 'tool.paint' },
   { mode: 'erase', icon: 'eraser', label: 'tool.erase' },
   { mode: 'smudge', icon: 'smudge', label: 'tool.smudge' },
+  { mode: 'fill', icon: 'bucket', label: 'tool.fill' },
+  { mode: 'gradient', icon: 'gradient', label: 'tool.gradient' },
+  { mode: 'select', icon: 'select', label: 'tool.select' },
 ];
 
+const isBrushTool = (tool: AppTool): tool is ToolMode => tool === 'paint' || tool === 'erase' || tool === 'smudge';
+
 type Panel = 'settings' | 'brushes' | 'color' | 'clear' | null;
+
+/** Shape being dragged out on the canvas, in document coordinates. */
+type DragShape =
+  | { kind: 'line'; a: Point; b: Point }
+  | { kind: 'rect' | 'ellipse'; a: Point; b: Point }
+  | { kind: 'lasso'; points: Point[] };
+
+const BLOCK_TOAST: Record<Extract<StrokeTarget, { ok: false }>['reason'], MessageKey | null> = {
+  locked: 'toast.layerLocked',
+  hidden: 'toast.layerHidden',
+  group: 'toast.groupSelected',
+  transform: 'toast.transformActive',
+  busy: null,
+};
 
 export function CanvasScreen(): JSX.Element {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -50,26 +85,31 @@ export function CanvasScreen(): JSX.Element {
   const dirtyRef = useRef(true);
   const inputRef = useRef<CanvasInput | null>(null);
   const fitRef = useRef<() => void>(() => {});
-  const strokeActiveRef = useRef(false);
+  const busyRef = useRef(false);
   const uiHiddenRef = useRef(false);
   const stateRef = useRef<PainterState | null>(null);
+  const supportsDistortRef = useRef(true);
 
   const [rendererKind, setRendererKind] = useState<'webgl2' | 'canvas2d'>('webgl2');
-  const [viewStatus, setViewStatus] = useState({ zoom: 100, angle: 0 });
+  const [view, setViewState] = useState<ViewTransform>(viewRef.current);
   const [painterState, setPainterState] = useState<PainterState | null>(null);
   const [showLayers, setShowLayers] = useState(false);
   const [uiHidden, setUiHidden] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [dragShape, setDragShape] = useState<DragShape | null>(null);
+  const [picker, setPicker] = useState<{ x: number; y: number; color: Rgb } | null>(null);
+  const [transformMode, setTransformMode] = useState<'free' | 'distort'>('free');
   const toastTimer = useRef<number>(0);
 
   const s = settings.value;
 
-  const showToast = (key: MessageKey): void => {
-    setToast(t(key));
+  const showText = (text: string): void => {
+    setToast(text);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   };
+  const showToast = (key: MessageKey): void => showText(t(key));
 
   const setHidden = (hidden: boolean): void => {
     uiHiddenRef.current = hidden;
@@ -82,13 +122,30 @@ export function CanvasScreen(): JSX.Element {
     }
   };
 
+  const reportBlock = (target: StrokeTarget): void => {
+    if (target.ok) return;
+    const key = BLOCK_TOAST[target.reason];
+    if (key) showToast(key);
+  };
+
   const undo = (): void => {
-    if (strokeActiveRef.current) return;
+    if (busyRef.current) return;
+    if (stateRef.current?.transform) return showToast('toast.transformActive');
     if (!stateRef.current?.canUndo) showToast('toast.undoLimit');
     painterRef.current?.undo();
   };
   const redo = (): void => {
-    if (!strokeActiveRef.current) painterRef.current?.redo();
+    if (busyRef.current) return;
+    if (stateRef.current?.transform) return showToast('toast.transformActive');
+    painterRef.current?.redo();
+  };
+
+  /** Remembers the colour as used, for the recent colours list. */
+  const noteColorUse = (): void => {
+    const cfg = settings.value;
+    if (!cfg.recentColors[0] || !sameColor(cfg.recentColors[0], cfg.color)) {
+      updateSettings({ recentColors: pushRecent(cfg.recentColors, cfg.color) });
+    }
   };
 
   // Renderer, painter, input and frame loop live for the lifetime of the screen.
@@ -101,11 +158,13 @@ export function CanvasScreen(): JSX.Element {
       { docWidth: DOC_SIZE, docHeight: DOC_SIZE, tileSize: TILE_SIZE, assets: brushAssets() },
       forced,
     );
+    const floodService = createFloodService();
     const painter = new Painter(renderer, {
       tileSize: TILE_SIZE,
       codec: createDeflateCodec(),
       deviceMemoryGb: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
       firstLayerName: t('layers.defaultName', { n: 1 }),
+      flood: floodService.flood,
       onState: (state) => {
         stateRef.current = state;
         setPainterState(state);
@@ -117,23 +176,16 @@ export function CanvasScreen(): JSX.Element {
     stateRef.current = painter.state;
     setPainterState(painter.state);
     painterRef.current = painter;
+    supportsDistortRef.current = renderer.supportsDistort;
     setRendererKind(renderer.kind);
     if (renderer.kind === 'canvas2d') showToast('toast.limitedRenderer');
     // The GPU surface can be taken away at any time; repaint it from the CPU copy.
     renderer.onContextRestored(() => painter.restoreSurfaces());
 
-    const publishView = (): void => {
-      const v = viewRef.current;
-      setViewStatus((prev) => {
-        const zoom = Math.round(v.scale * 100);
-        const angle = rotationDegrees(v);
-        return prev.zoom === zoom && prev.angle === angle ? prev : { zoom, angle };
-      });
-    };
     const setView = (v: ViewTransform): void => {
       viewRef.current = v;
       dirtyRef.current = true;
-      publishView();
+      setViewState(v);
     };
     const fit = (): void => {
       // Leave room for the bars and the side sliders unless the interface is hidden.
@@ -161,61 +213,183 @@ export function CanvasScreen(): JSX.Element {
     observer.observe(host);
     resize();
 
-    let stroke: BrushStroke | null = null;
-    let strokeSurface = '';
+    // ---- one press on the canvas: a stroke, a tap, a drag or a colour pick ----
+
+    type Action =
+      | { kind: 'stroke'; stroke: BrushStroke; surface: string }
+      | { kind: 'pick' }
+      | { kind: 'press'; tool: Exclude<AppTool, ToolMode>; shape: DragShape | null };
+    let action: Action | null = null;
+    let pressStart: RawSample | null = null;
+    let lastSample: RawSample | null = null;
+    let moved = false;
+    let longPress = 0;
+
+    const toDoc = (sample: RawSample): Point => screenToDoc(viewRef.current, sample.x, sample.y);
+
+    const updatePicker = (sample: RawSample): void => {
+      const color = painter.pickColor(toDoc(sample));
+      setPicker(color ? { x: sample.x, y: sample.y, color } : null);
+    };
+
+    const finish = (): void => {
+      window.clearTimeout(longPress);
+      action = null;
+      pressStart = null;
+      lastSample = null;
+      busyRef.current = false;
+      setDragShape(null);
+      dirtyRef.current = true;
+    };
+
+    const startBrush = (sample: RawSample, tool: ToolMode): void => {
+      const target = painter.strokeTarget();
+      if (!target.ok) return reportBlock(target);
+      const cfg = settings.value;
+      const stroke = new BrushStroke(
+        renderer,
+        painter.grid,
+        viewRef.current,
+        {
+          surface: target.surface,
+          alphaLock: target.alphaLock,
+          onMask: target.onMask,
+          brush: findBrush(cfg.brushId),
+          tool,
+          size: cfg.brushSize,
+          opacity: cfg.brushOpacity,
+          color: cfg.color,
+          pressure: { curve: monotoneCurve(cfg.pressureCurve), defaultPressure: cfg.defaultPressure },
+          prediction: cfg.prediction,
+          stabilizer: cfg.stabilizer,
+        },
+        painter.sampler(target.surface),
+        sample,
+      );
+      action = { kind: 'stroke', stroke, surface: target.surface };
+      // Holding the pointer still turns the press into a colour pick.
+      longPress = window.setTimeout(() => {
+        if (action?.kind !== 'stroke' || moved) return;
+        action.stroke.cancel();
+        action = { kind: 'pick' };
+        updatePicker(lastSample ?? sample);
+        dirtyRef.current = true;
+      }, LONG_PRESS_MS);
+    };
+
+    const shapeFor = (tool: Exclude<AppTool, ToolMode>, a: Point, b: Point, previous: DragShape | null): DragShape | null => {
+      if (tool === 'gradient') return { kind: 'line', a, b };
+      if (tool !== 'select') return null;
+      const shape = settings.value.selectShape;
+      if (shape === 'rect' || shape === 'ellipse') return { kind: shape, a, b };
+      if (shape === 'lasso') {
+        const points = previous?.kind === 'lasso' ? previous.points : [a];
+        return { kind: 'lasso', points: [...points, b] };
+      }
+      return null;
+    };
+
+    const completePress = (tool: Exclude<AppTool, ToolMode>, shape: DragShape | null, at: Point): void => {
+      const cfg = settings.value;
+      const flood = { tolerance: cfg.fillTolerance, gap: cfg.fillGap };
+      const reference = cfg.fillAllLayers ? 'all' : 'layer';
+      if (tool === 'fill') {
+        if (at.x < 0 || at.y < 0 || at.x >= DOC_SIZE || at.y >= DOC_SIZE) return showToast('toast.fillOutside');
+        if (!painter.selectionCovers(at)) return showToast('toast.fillOutsideSelection');
+        noteColorUse();
+        void painter.fill(at, cfg.color, cfg.brushOpacity, flood, reference).then(reportBlock);
+        return;
+      }
+      if (tool === 'gradient') {
+        if (shape?.kind !== 'line' || !moved) return;
+        // "Previous colour" is the most recent colour other than the current one.
+        const previous = cfg.recentColors.find((c) => !sameColor(c, cfg.color)) ?? [1, 1, 1];
+        const end = cfg.gradientToTransparent ? null : previous;
+        noteColorUse();
+        reportBlock(painter.gradient(shape.a, shape.b, cfg.gradientKind, cfg.color, end, cfg.brushOpacity));
+        return;
+      }
+      // Selection.
+      if (cfg.selectShape === 'wand') {
+        void painter.selectByColor(at, { tolerance: cfg.fillTolerance, gap: 0 }, reference, cfg.selectMode);
+        return;
+      }
+      if (!moved || !shape) {
+        // A tap with a shape tool clears the selection, as tapping outside one does.
+        if (cfg.selectMode === 'replace') painter.deselect();
+        return;
+      }
+      const mask =
+        shape.kind === 'rect'
+          ? rectMask(DOC_SIZE, DOC_SIZE, shape.a.x, shape.a.y, shape.b.x, shape.b.y)
+          : shape.kind === 'ellipse'
+            ? ellipseMask(DOC_SIZE, DOC_SIZE, shape.a.x, shape.a.y, shape.b.x, shape.b.y)
+            : shape.kind === 'lasso'
+              ? polygonMask(DOC_SIZE, DOC_SIZE, shape.points)
+              : null;
+      if (mask) painter.select(mask, cfg.selectMode);
+    };
+
     const input = new CanvasInput(
       host,
       {
         getView: () => viewRef.current,
         setView,
         strokeStart: (sample) => {
-          const target = painter.strokeTarget();
-          if (!target.ok) {
-            if (target.reason === 'locked') showToast('toast.layerLocked');
-            else if (target.reason === 'hidden') showToast('toast.layerHidden');
-            else if (target.reason === 'group') showToast('toast.groupSelected');
-            return;
+          if (stateRef.current?.transform) return showToast('toast.transformActive');
+          pressStart = sample;
+          lastSample = sample;
+          moved = false;
+          busyRef.current = true;
+          const tool = settings.value.tool;
+          if (isBrushTool(tool)) {
+            startBrush(sample, tool);
+            if (!action) finish();
+          } else {
+            action = { kind: 'press', tool, shape: null };
           }
-          const cfg = settings.value;
-          strokeSurface = target.surface;
-          stroke = new BrushStroke(
-            renderer,
-            painter.grid,
-            viewRef.current,
-            {
-              surface: target.surface,
-              alphaLock: target.alphaLock,
-              onMask: target.onMask,
-              brush: findBrush(cfg.brushId),
-              tool: cfg.tool,
-              size: cfg.brushSize,
-              opacity: cfg.brushOpacity,
-              color: paletteColor(cfg.colorIndex),
-              pressure: { curve: monotoneCurve(cfg.pressureCurve), defaultPressure: cfg.defaultPressure },
-              prediction: cfg.prediction,
-              stabilizer: cfg.stabilizer,
-            },
-            painter.sampler(target.surface),
-            sample,
-          );
-          strokeActiveRef.current = true;
           dirtyRef.current = true;
         },
         strokeMove: (samples, predicted) => {
-          stroke?.move(samples, predicted);
+          const last = samples[samples.length - 1];
+          if (!action || !last || !pressStart) return;
+          lastSample = last;
+          if (!moved && Math.hypot(last.x - pressStart.x, last.y - pressStart.y) > DRAG_SLOP) {
+            moved = true;
+            window.clearTimeout(longPress);
+          }
+          if (action.kind === 'stroke') {
+            action.stroke.move(samples, predicted);
+          } else if (action.kind === 'pick') {
+            updatePicker(last);
+          } else if (moved) {
+            action.shape = shapeFor(action.tool, toDoc(pressStart), toDoc(last), action.shape);
+            setDragShape(action.shape);
+          }
           dirtyRef.current = true;
         },
         strokeEnd: () => {
-          if (stroke) painter.commitStroke(strokeSurface, stroke.end());
-          stroke = null;
-          strokeActiveRef.current = false;
-          dirtyRef.current = true;
+          const done = action;
+          const at = lastSample ? toDoc(lastSample) : null;
+          if (done?.kind === 'stroke') {
+            painter.commitStroke(done.surface, done.stroke.end());
+            if (settings.value.tool === 'paint') noteColorUse();
+          } else if (done?.kind === 'pick') {
+            const color = at ? painter.pickColor(at) : null;
+            if (color) {
+              updateSettings({ color });
+              showText(t('toast.colorPicked', { hex: rgbToHex(color) }));
+            }
+            setPicker(null);
+          } else if (done?.kind === 'press' && at) {
+            completePress(done.tool, done.shape, at);
+          }
+          finish();
         },
         strokeCancel: () => {
-          stroke?.cancel();
-          stroke = null;
-          strokeActiveRef.current = false;
-          dirtyRef.current = true;
+          if (action?.kind === 'stroke') action.stroke.cancel();
+          setPicker(null);
+          finish();
         },
         multiTap: (fingers) => {
           const cfg = settings.value;
@@ -232,7 +406,13 @@ export function CanvasScreen(): JSX.Element {
     inputRef.current = input;
 
     let raf = 0;
-    const frame = (): void => {
+    let lastAnts = 0;
+    const frame = (now: number): void => {
+      // The selection outline moves, so it is redrawn a few times a second.
+      if (stateRef.current?.hasSelection && now - lastAnts > 120) {
+        lastAnts = now;
+        dirtyRef.current = true;
+      }
       if (dirtyRef.current) {
         dirtyRef.current = false;
         const { ops, revision } = painter.frame;
@@ -244,8 +424,10 @@ export function CanvasScreen(): JSX.Element {
 
     return () => {
       cancelAnimationFrame(raf);
+      window.clearTimeout(longPress);
       observer.disconnect();
       input.dispose();
+      floodService.dispose();
       renderer.dispose();
       host.replaceChildren();
       painterRef.current = null;
@@ -266,7 +448,9 @@ export function CanvasScreen(): JSX.Element {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.getAttribute('role') === 'slider')) return;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target?.getAttribute('role') === 'slider') return;
+      const painter = painterRef.current;
       const key = e.key.toLowerCase();
       if (e.metaKey || e.ctrlKey) {
         if (key === 'z') {
@@ -276,21 +460,26 @@ export function CanvasScreen(): JSX.Element {
         } else if (key === 'y') {
           e.preventDefault();
           redo();
+        } else if (key === 'd') {
+          e.preventDefault();
+          painter?.deselect();
         }
         return;
       }
       if (e.altKey) return;
+      if (stateRef.current?.transform) {
+        if (e.key === 'Enter') painter?.commitTransform();
+        else if (e.key === 'Escape') painter?.cancelTransform();
+        return;
+      }
+      const tools: Record<string, AppTool> = { b: 'paint', e: 'erase', s: 'smudge', g: 'fill', m: 'select' };
       if (e.key === 'Tab') {
         e.preventDefault();
         setHidden(!uiHiddenRef.current);
       } else if (key === '0') {
         fitRef.current();
-      } else if (key === 'b') {
-        updateSettings({ tool: 'paint' });
-      } else if (key === 'e') {
-        updateSettings({ tool: 'erase' });
-      } else if (key === 's') {
-        updateSettings({ tool: 'smudge' });
+      } else if (tools[key]) {
+        updateSettings({ tool: tools[key] });
       } else if (key === '[' || key === ']') {
         const p = sizeToPosition(settings.value.brushSize) + (key === ']' ? 0.04 : -0.04);
         updateSettings({ brushSize: positionToSize(clamp(p, 0, 1)) });
@@ -307,6 +496,19 @@ export function CanvasScreen(): JSX.Element {
     setPanel(null);
   };
 
+  const beginTransform = (): void => {
+    const result = painterRef.current?.beginTransform();
+    if (result === 'ok') {
+      setTransformMode('free');
+      setShowLayers(false);
+    } else if (result === 'empty') showToast('toast.transformEmpty');
+    else if (result === 'locked') showToast('toast.layerLocked');
+    else if (result === 'hidden') showToast('toast.layerHidden');
+    else if (result === 'group') showToast('toast.groupSelected');
+  };
+
+  const painter = painterRef.current;
+  const transform = painterState?.transform ?? null;
   const showInstallHint = isIOS && !isStandalone() && !s.installHintDismissed;
   const barButton = (icon: IconName, label: MessageKey, onClick: () => void, disabled = false): JSX.Element => (
     <button class="icon-btn" aria-label={t(label)} title={t(label)} disabled={disabled} onClick={onClick}>
@@ -314,25 +516,72 @@ export function CanvasScreen(): JSX.Element {
     </button>
   );
 
+  /** Outline of the shape being dragged, converted to screen space. */
+  const renderDragShape = (shape: DragShape): JSX.Element => {
+    const at = (p: Point): Point => docToScreen(view, p.x, p.y);
+    if (shape.kind === 'line') {
+      const a = at(shape.a);
+      const b = at(shape.b);
+      return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} class="guide" />;
+    }
+    if (shape.kind === 'lasso') {
+      return <polygon points={shape.points.map((p) => `${at(p).x},${at(p).y}`).join(' ')} class="guide guide-fill" />;
+    }
+    const { a, b } = shape;
+    if (shape.kind === 'rect') {
+      const corners = [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }].map(at);
+      return <polygon points={corners.map((p) => `${p.x},${p.y}`).join(' ')} class="guide guide-fill" />;
+    }
+    const centre = at({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    return (
+      <ellipse
+        cx={centre.x}
+        cy={centre.y}
+        rx={(Math.abs(b.x - a.x) / 2) * view.scale}
+        ry={(Math.abs(b.y - a.y) / 2) * view.scale}
+        transform={`rotate(${(view.rotation * 180) / Math.PI} ${centre.x} ${centre.y})`}
+        class="guide guide-fill"
+      />
+    );
+  };
+
   return (
     <div class="canvas-screen">
       <div ref={hostRef} class="canvas-host" />
 
+      {dragShape && <svg class="overlay">{renderDragShape(dragShape)}</svg>}
+      {transform && painter && (
+        <TransformOverlay
+          view={view}
+          quad={transform.quad}
+          mode={transformMode}
+          onChange={(quad) => painter.setTransformQuad(quad)}
+        />
+      )}
+      {picker && (
+        <div
+          class="picker"
+          role="img"
+          aria-label={t('eyedropper.label')}
+          style={{ left: `${picker.x}px`, top: `${picker.y}px`, background: cssColor(picker.color) }}
+        />
+      )}
+
       {!uiHidden && (
         <>
           <nav class="topbar" aria-label={t('app.name')}>
-            {barButton('undo', 'bar.undo', undo, !painterState?.canUndo)}
-            {barButton('redo', 'bar.redo', redo, !painterState?.canRedo)}
+            {barButton('undo', 'bar.undo', undo, !painterState?.canUndo || transform !== null)}
+            {barButton('redo', 'bar.redo', redo, !painterState?.canRedo || transform !== null)}
             <span class="bar-sep" />
             <span
               class="view-status ltr"
               role="status"
-              aria-label={t('bar.viewStatus', { zoom: viewStatus.zoom, angle: viewStatus.angle })}
+              aria-label={t('bar.viewStatus', { zoom: Math.round(view.scale * 100), angle: rotationDegrees(view) })}
             >
-              {t('bar.viewShort', { zoom: viewStatus.zoom, angle: viewStatus.angle })}
+              {t('bar.viewShort', { zoom: Math.round(view.scale * 100), angle: rotationDegrees(view) })}
             </span>
             {barButton('fit', 'bar.fitView', () => fitRef.current())}
-            {barButton('clear', 'bar.clear', () => setPanel('clear'))}
+            {barButton('clear', 'bar.clear', () => setPanel('clear'), transform !== null)}
             {barButton('settings', 'bar.settings', () => setPanel('settings'))}
             {barButton('hide', 'bar.hideUi', () => setHidden(true))}
           </nav>
@@ -360,49 +609,77 @@ export function CanvasScreen(): JSX.Element {
             />
           </div>
 
+          {painter && painterState && transform && (
+            <TransformBar
+              state={painterState}
+              painter={painter}
+              mode={transformMode}
+              canDistort={supportsDistortRef.current}
+              onMode={setTransformMode}
+              onToast={showToast}
+            />
+          )}
+          {painter && painterState && !transform && (
+            <ToolOptions state={painterState} painter={painter} onToast={showToast} onBlocked={reportBlock} />
+          )}
+
           <nav class="toolbar" aria-label={t('tool.paint')}>
-            {TOOLS.map((tool) => (
+            <div class="toolbar-group">
+              {TOOLS.map((tool) => (
+                <button
+                  key={tool.mode}
+                  class="icon-btn"
+                  aria-label={t(tool.label)}
+                  title={t(tool.label)}
+                  aria-pressed={s.tool === tool.mode}
+                  disabled={transform !== null}
+                  onClick={() => updateSettings({ tool: tool.mode })}
+                >
+                  <Icon name={tool.icon} />
+                </button>
+              ))}
               <button
-                key={tool.mode}
                 class="icon-btn"
-                aria-label={t(tool.label)}
-                title={t(tool.label)}
-                aria-pressed={s.tool === tool.mode}
-                onClick={() => updateSettings({ tool: tool.mode })}
+                aria-label={t('tool.transform')}
+                title={t('tool.transform')}
+                aria-pressed={transform !== null}
+                onClick={() => (transform ? showToast('toast.transformActive') : beginTransform())}
               >
-                <Icon name={tool.icon} />
+                <Icon name="transform" />
               </button>
-            ))}
-            <span class="bar-sep" />
-            <button
-              class="brush-btn"
-              aria-label={t('tool.brushList')}
-              title={t('tool.brushList')}
-              onClick={() => setPanel('brushes')}
-            >
-              <span>{brushName(s.brushId)}</span>
-              <Icon name="chevron" />
-            </button>
-            <button
-              class="icon-btn"
-              aria-label={t('tool.layers')}
-              title={t('tool.layers')}
-              aria-pressed={showLayers}
-              onClick={() => setShowLayers(!showLayers)}
-            >
-              <Icon name="layers" />
-            </button>
-            <button class="color-btn" aria-label={t('tool.color')} title={t('tool.color')} onClick={() => setPanel('color')}>
-              <i style={{ background: cssColor(paletteColor(s.colorIndex)) }} />
-            </button>
+            </div>
+            <div class="toolbar-group">
+              <button
+                class="brush-btn"
+                aria-label={t('tool.brushList')}
+                title={t('tool.brushList')}
+                onClick={() => setPanel('brushes')}
+              >
+                <span>{brushName(s.brushId)}</span>
+                <Icon name="chevron" />
+              </button>
+              <button
+                class="icon-btn"
+                aria-label={t('tool.layers')}
+                title={t('tool.layers')}
+                aria-pressed={showLayers}
+                disabled={transform !== null}
+                onClick={() => setShowLayers(!showLayers)}
+              >
+                <Icon name="layers" />
+              </button>
+              <button class="color-btn" aria-label={t('tool.color')} title={t('tool.color')} onClick={() => setPanel('color')}>
+                <i style={{ background: cssColor(s.color) }} />
+              </button>
+            </div>
           </nav>
         </>
       )}
 
-      {showLayers && !uiHidden && painterState && painterRef.current && (
+      {showLayers && !uiHidden && !transform && painterState && painter && (
         <LayersPanel
           state={painterState}
-          painter={painterRef.current}
+          painter={painter}
           side={s.leftHanded ? 'left' : 'right'}
           onClose={() => setShowLayers(false)}
           onToast={showToast}
