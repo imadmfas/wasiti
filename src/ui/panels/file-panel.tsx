@@ -6,7 +6,7 @@ import { clearFrames, exportVideo, videoFormats, type VideoFormat } from '../../
 import type { SaveState, Session } from '../../app/session';
 import type { DocState } from '../../core/document/model';
 import { num, t, type MessageKey } from '../../i18n';
-import { exportArt, type ArtMeta } from '../../storage/gallery';
+import { exportArt, NATIVE_EXTENSION, type ArtMeta } from '../../storage/gallery';
 import { settings } from '../../storage/settings';
 import { Scrim } from '../components/dialog';
 import { Icon } from '../components/icon';
@@ -73,7 +73,7 @@ export function FilePanel(props: Props): JSX.Element {
       await session.flush(true);
       const chunks = await exportArt(art.id);
       if (!chunks) throw new Error('Nothing saved yet');
-      await deliver(new Blob(chunks as BlobPart[], { type: 'application/zip' }), fileName(art.name, 'mirsam'));
+      await deliver(new Blob(chunks as BlobPart[], { type: 'application/zip' }), fileName(art.name, NATIVE_EXTENSION));
     });
 
   const video = (format: VideoFormat): Promise<void> =>

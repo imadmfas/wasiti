@@ -13,9 +13,9 @@ export default defineConfig({
       includeAssets: ['fonts/*.woff2', 'icons/*'],
       workbox: { globPatterns: ['**/*.{js,css,html,woff2,svg,png}'] },
       manifest: {
-        name: 'مِرسَم',
-        short_name: 'مِرسَم',
-        description: 'تطبيق رسم رقمي احترافي يعمل دون اتصال، بدعم كامل للقلم.',
+        name: 'واسطي | WASITI',
+        short_name: 'واسطي',
+        description: 'فنّ عريق بأدوات المستقبل. تطبيق رسم رقمي احترافي يعمل دون اتصال، بدعم كامل للقلم.',
         lang: 'ar',
         dir: 'rtl',
         display: 'standalone',

@@ -8,10 +8,10 @@ def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
 android {
-    namespace = "com.drimad.mirsam"
+    namespace = "com.drimad.wasiti"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.drimad.mirsam"
+        applicationId "com.drimad.wasiti"
         minSdkVersion rootProject.ext.minSdkVersion
         // The build server passes its run number so every test build is newer than the last.
         versionCode((project.findProperty('versionCode') ?: '1') as Integer)

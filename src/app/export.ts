@@ -89,7 +89,7 @@ export async function exportImage(painter: Painter, type: 'png' | 'jpeg', transp
 
 /** A file name safe on every system, keeping Arabic letters. */
 export function fileName(name: string, extension: string): string {
-  const base = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Mirsam';
+  const base = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Wasiti';
   return `${base}.${extension}`;
 }
 

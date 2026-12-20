@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.drimad.mirsam',
-  appName: 'مِرسَم',
+  appId: 'com.drimad.wasiti',
+  appName: 'واسطي',
   webDir: 'dist',
   // Matches the app's dark surround so nothing flashes white while it loads.
   backgroundColor: '#16171b',

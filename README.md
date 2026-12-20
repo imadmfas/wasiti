@@ -1,4 +1,6 @@
-# Mirsam (مِرسَم)
+# Wasiti (واسطي)
+
+فنّ عريق بأدوات المستقبل.
 
 Arabic-first digital painting app. Offline-capable PWA, TypeScript + Vite + Preact, WebGL2 with a Canvas 2D fallback.
 See `PLAN.md` (Arabic) for architecture, decisions and phases.
@@ -14,7 +16,7 @@ Append `?renderer=2d` to the URL to force the Canvas 2D fallback.
 
 ## تطبيق أندرويد
 
-المشروع ملفوف بـ Capacitor في مجلد `android`. كل رفع إلى `main` يبني ملف APK تجريبيًّا عبر GitHub Actions (سير العمل «Build Android test APK») ويحفظه مرفقًا بالتشغيل باسم `mirsam-test-apk`.
+المشروع ملفوف بـ Capacitor في مجلد `android`. كل رفع إلى `main` يبني ملف APK تجريبيًّا عبر GitHub Actions (سير العمل «Build Android test APK») ويحفظه مرفقًا بالتشغيل باسم `wasiti-test-apk`.
 
 للبناء محليًّا (يلزم Node 24 وJDK 21 وAndroid SDK 37):
 

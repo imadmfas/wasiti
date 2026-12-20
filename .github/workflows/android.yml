@@ -34,9 +34,9 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon -PversionCode=${{ github.run_number }}
-      - run: cp android/app/build/outputs/apk/debug/app-debug.apk mirsam-test.apk
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk wasiti-test.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: mirsam-test-apk
-          path: mirsam-test.apk
+          name: wasiti-test-apk
+          path: wasiti-test.apk
           retention-days: 30

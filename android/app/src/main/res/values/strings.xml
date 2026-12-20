@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">مِرسَم</string>
-    <string name="title_activity_main">مِرسَم</string>
-    <string name="package_name">com.drimad.mirsam</string>
-    <string name="custom_url_scheme">com.drimad.mirsam</string>
+    <string name="app_name">واسطي</string>
+    <string name="title_activity_main">واسطي</string>
+    <string name="package_name">com.drimad.wasiti</string>
+    <string name="custom_url_scheme">com.drimad.wasiti</string>
 </resources>

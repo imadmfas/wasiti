@@ -1,4 +1,4 @@
-package com.drimad.mirsam;
+package com.drimad.wasiti;
 
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;

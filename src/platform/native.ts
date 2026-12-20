@@ -13,7 +13,7 @@ function base64(bytes: Uint8Array): string {
 }
 
 /**
- * Native app only: writes the file to the device (Documents/Mirsam where the
+ * Native app only: writes the file to the device (Documents/Wasiti where the
  * system allows it, the app's cache otherwise) and opens the share sheet on
  * it, so it can be saved elsewhere or sent on.
  */
@@ -22,7 +22,7 @@ export async function saveAndShare(blob: Blob, name: string): Promise<void> {
   const { Share } = await import('@capacitor/share');
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const write = async (directory: (typeof Directory)[keyof typeof Directory]): Promise<string> => {
-    const path = `Mirsam/${name}`;
+    const path = `Wasiti/${name}`;
     await Filesystem.writeFile({ path, directory, data: base64(bytes.subarray(0, CHUNK)), recursive: true });
     for (let at = CHUNK; at < bytes.length; at += CHUNK) {
       await Filesystem.appendFile({ path, directory, data: base64(bytes.subarray(at, at + CHUNK)) });

@@ -16,6 +16,8 @@ import {
   duplicateArt,
   exportArt,
   importArt,
+  NATIVE_EXTENSION,
+  NATIVE_EXTENSIONS,
   listArt,
   updateArt,
   type ArtMeta,
@@ -270,13 +272,13 @@ export function GalleryScreen(): JSX.Element {
         for (const file of files) {
           try {
             const lower = file.name.toLowerCase();
-            if (lower.endsWith('.mirsam')) {
+            if (NATIVE_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
               await importArt(new Uint8Array(await file.arrayBuffer()));
               added++;
             } else if (lower.endsWith('.zip')) {
               // A backup: a ZIP of canvases.
               for (const entry of unzip(new Uint8Array(await file.arrayBuffer()))) {
-                if (!entry.name.toLowerCase().endsWith('.mirsam')) continue;
+                if (!NATIVE_EXTENSIONS.some((ext) => entry.name.toLowerCase().endsWith(ext))) continue;
                 await importArt(entry.data);
                 added++;
               }
@@ -307,14 +309,14 @@ export function GalleryScreen(): JSX.Element {
         for (const art of list ?? []) {
           const chunks = await exportArt(art.id);
           if (!chunks) continue;
-          let name = fileName(art.name, 'mirsam');
-          for (let n = 2; used.has(name); n++) name = fileName(`${art.name} ${n}`, 'mirsam');
+          let name = fileName(art.name, NATIVE_EXTENSION);
+          for (let n = 2; used.has(name); n++) name = fileName(`${art.name} ${n}`, NATIVE_EXTENSION);
           used.add(name);
           entries.push({ name, data: join(chunks) });
         }
         if (entries.length === 0) return say(t('toast.backupEmpty'));
         const stamp = new Date().toISOString().slice(0, 10);
-        await deliver(new Blob(zip(entries) as BlobPart[], { type: 'application/zip' }), `mirsam-backup-${stamp}.zip`);
+        await deliver(new Blob(zip(entries) as BlobPart[], { type: 'application/zip' }), `wasiti-backup-${stamp}.zip`);
       },
       'toast.exportFailed',
     );
@@ -325,7 +327,7 @@ export function GalleryScreen(): JSX.Element {
       async () => {
         const chunks = await exportArt(art.id);
         if (!chunks) return say(t('toast.backupEmpty'));
-        await deliver(new Blob(chunks as BlobPart[], { type: 'application/zip' }), fileName(art.name, 'mirsam'));
+        await deliver(new Blob(chunks as BlobPart[], { type: 'application/zip' }), fileName(art.name, NATIVE_EXTENSION));
       },
       'toast.exportFailed',
     );
@@ -334,7 +336,15 @@ export function GalleryScreen(): JSX.Element {
   return (
     <div class="gallery">
       <header class="gallery-head">
-        <h1>{t('app.name')}</h1>
+        <div class="brand">
+          <img src="./icons/icon-192.png" width={44} height={44} alt="" />
+          <div>
+            <h1>
+              {t('app.name')} <span class="ltr">{t('app.latinName')}</span>
+            </h1>
+            <p>{t('app.tagline')}</p>
+          </div>
+        </div>
         <div class="gallery-tools">
           <button class="btn primary" disabled={working !== null} onClick={() => setCreating(true)}>
             {t('gallery.new')}
@@ -348,7 +358,7 @@ export function GalleryScreen(): JSX.Element {
           <input
             ref={picker}
             type="file"
-            accept="image/png,image/jpeg,image/webp,.mirsam,.zip,application/zip"
+            accept="image/png,image/jpeg,image/webp,.wasiti,.mirsam,.zip,application/zip"
             multiple
             hidden
             onChange={(e) => {

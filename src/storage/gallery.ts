@@ -181,6 +181,12 @@ export async function duplicateArt(id: string, name: string): Promise<ArtMeta | 
 }
 
 const FORMAT = 1;
+/** File extension of the app's own format. */
+export const NATIVE_EXTENSION = 'wasiti';
+/** Extensions accepted on import: the current one and the one used before the app was renamed. */
+export const NATIVE_EXTENSIONS: readonly string[] = ['.wasiti', '.mirsam'];
+const MANIFEST = 'wasiti.json';
+const OLD_MANIFEST = 'mirsam.json';
 
 interface Manifest {
   format: number;
@@ -210,7 +216,7 @@ export async function exportArt(id: string): Promise<Uint8Array[] | null> {
     thumb: meta.thumb,
   };
   const entries: ZipEntry[] = [
-    { name: 'mirsam.json', data: text.encode(JSON.stringify(manifest)) },
+    { name: MANIFEST, data: text.encode(JSON.stringify(manifest)) },
     { name: 'doc.json', data: doc },
   ];
   for (const path of await files.list(`${root(id)}t/`)) {
@@ -226,19 +232,19 @@ const validSide = (v: unknown): v is number => typeof v === 'number' && Number.i
 export async function importArt(bytes: Uint8Array): Promise<ArtMeta> {
   const entries = unzip(bytes);
   const find = (name: string): Uint8Array | undefined => entries.find((e) => e.name === name)?.data;
-  const manifestBytes = find('mirsam.json');
+  const manifestBytes = find(MANIFEST) ?? find(OLD_MANIFEST);
   const docBytes = find('doc.json');
-  if (!manifestBytes || !docBytes) throw new Error('Not a Mirsam file');
+  if (!manifestBytes || !docBytes) throw new Error('Not a Wasiti file');
   const decoder = new TextDecoder();
   const manifest = JSON.parse(decoder.decode(manifestBytes)) as Partial<Manifest>;
   const doc = JSON.parse(decoder.decode(docBytes)) as DocState;
-  if (manifest.format !== FORMAT || !validSide(manifest.width) || !validSide(manifest.height)) throw new Error('Unsupported Mirsam file');
-  if (!Array.isArray(doc.nodes) || doc.width !== manifest.width || doc.height !== manifest.height) throw new Error('Damaged Mirsam file');
+  if (manifest.format !== FORMAT || !validSide(manifest.width) || !validSide(manifest.height)) throw new Error('Unsupported Wasiti file');
+  if (!Array.isArray(doc.nodes) || doc.width !== manifest.width || doc.height !== manifest.height) throw new Error('Damaged Wasiti file');
   const files = await fileStore();
   const now = Date.now();
   const meta: ArtMeta = {
     id: newId(),
-    name: typeof manifest.name === 'string' && manifest.name ? manifest.name : 'Mirsam',
+    name: typeof manifest.name === 'string' && manifest.name ? manifest.name : 'Wasiti',
     width: manifest.width,
     height: manifest.height,
     created: typeof manifest.created === 'number' ? manifest.created : now,
