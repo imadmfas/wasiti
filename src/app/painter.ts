@@ -5,6 +5,7 @@ import { coverageToPixels, gradientPixels, type GradientKind } from '../core/fil
 import { combine, feather, invert, type CombineMode } from '../core/selection/mask';
 import { quadBounds, rectQuad, type Quad } from '../core/transform/homography';
 import type { Point } from '../core/view/viewport';
+import { whiteToAlpha } from '../core/color/white';
 import { currentFrame, frameIndices, frameView } from '../core/document/animation';
 import { compositePlan, type CompositeOp } from '../core/document/composite';
 import { layerBudget, type LayerBudget } from '../core/document/limits';
@@ -135,6 +136,10 @@ export class Painter {
   private docDirty = false;
   /** Frame shown instead of the one being edited while an animation plays; null otherwise. */
   private preview: number | null = null;
+  /** The element being placed has moved since the renderer last drew it. */
+  private floatDirty = false;
+  /** The state the interface sees is behind by a transform move. */
+  private statePending = false;
 
   constructor(
     private readonly renderer: Renderer,
@@ -229,6 +234,13 @@ export class Painter {
 
   /** Compositing plan and its revision, for the frame loop. */
   get frame(): { ops: CompositeOp[]; revision: number } {
+    // Moves of the element being placed arrive faster than the screen
+    // refreshes; they are drawn and announced once per frame, here.
+    this.flushFloat();
+    if (this.statePending) {
+      this.statePending = false;
+      this.publish();
+    }
     return { ops: this.plan, revision: this.planRevision };
   }
 
@@ -323,6 +335,15 @@ export class Painter {
    * moved: visible, unlocked, and in the frame on show when animating.
    */
   layerAt(point: Point): string | null {
+    const hit = this.elementAt(point);
+    return hit && !hit.locked ? hit.id : null;
+  }
+
+  /**
+   * The topmost unlocked visible layer with paint under a point. When only
+   * locked layers are painted there, the topmost of those is reported.
+   */
+  elementAt(point: Point): { id: string; locked: boolean } | null {
     const x = Math.floor(point.x);
     const y = Math.floor(point.y);
     if (x < 0 || y < 0 || x >= this.grid.width || y >= this.grid.height) return null;
@@ -332,18 +353,24 @@ export class Painter {
     if (index === undefined) return null;
     const rect = this.grid.rect(index);
     const offset = ((y - rect.y) * rect.w + (x - rect.x)) * 4 + 3;
-    const painted = (layer: LayerNode): boolean =>
-      layer.visible && !layer.locked && (this.stores.get(layer.id)?.get(index)?.rawNow?.[offset] ?? 0) > 8;
+    const painted = (layer: LayerNode): boolean => layer.visible && (this.stores.get(layer.id)?.get(index)?.rawNow?.[offset] ?? 0) > 8;
+    const found = (layer: LayerNode, groupLocked = false): { id: string; locked: boolean } => ({ id: layer.id, locked: layer.locked || groupLocked });
     const shown = this.doc.animation ? frameView(this.doc, currentFrame(this.doc), 0) : this.doc;
-    for (let i = shown.nodes.length - 1; i >= 0; i--) {
+    let locked: { id: string; locked: boolean } | null = null;
+    let free: { id: string; locked: boolean } | null = null;
+    const consider = (hit: { id: string; locked: boolean }): void => {
+      if (hit.locked) locked ??= hit;
+      else free ??= hit;
+    };
+    for (let i = shown.nodes.length - 1; i >= 0 && !free; i--) {
       const node = shown.nodes[i]!;
       if (node.kind === 'layer') {
-        if (painted(node)) return node.id;
+        if (painted(node)) consider(found(node));
       } else if (node.visible) {
-        for (let j = node.children.length - 1; j >= 0; j--) if (painted(node.children[j]!)) return node.children[j]!.id;
+        for (let j = node.children.length - 1; j >= 0; j--) if (painted(node.children[j]!)) consider(found(node.children[j]!, node.locked));
       }
     }
-    return null;
+    return free ?? locked;
   }
 
   /**
@@ -397,6 +424,44 @@ export class Painter {
       await this.idle;
     }
     return this.addImageLayer(name, pixels, box);
+  }
+
+  /** Settles the element being placed and locks its layer, so the move tool no longer picks it up. */
+  lockTransformed(): void {
+    const transform = this.transform;
+    if (!transform) return;
+    this.commitTransform();
+    this.patch(transform.surface, { locked: true });
+  }
+
+  /**
+   * Makes the white background of a layer transparent, as one undo step.
+   * Resolves to false when the layer has no white to remove.
+   */
+  async removeWhite(id: string): Promise<boolean | 'locked' | 'busy'> {
+    if (this.transform || this.restoring > 0) return 'busy';
+    const layer = locate(this.doc, id)?.node;
+    if (!layer || layer.kind !== 'layer') return false;
+    if (layer.locked) return 'locked';
+    await this.idle;
+    const store = this.stores.get(id);
+    if (!store) return false;
+    const changes: TileChange[] = [];
+    for (const [index, before] of [...store.entries()]) {
+      const raw = before.rawNow;
+      if (!raw) continue;
+      const pixels = raw.slice();
+      if (!whiteToAlpha(pixels, store.premultiplied)) continue;
+      const after = isBlank(pixels) ? null : new TileRef(pixels);
+      this.renderer.writeTile(id, index, after ? pixels : null);
+      store.set(index, after);
+      changes.push({ surface: id, index, before, after });
+    }
+    if (changes.length === 0) return false;
+    this.touch(id);
+    this.options.onRepaint();
+    this.enqueue(() => this.history.push({ changes }));
+    return true;
   }
 
   /**
@@ -967,13 +1032,20 @@ export class Painter {
   setTransformQuad(quad: Quad): void {
     if (!this.transform) return;
     this.transform = { ...this.transform, quad };
-    this.renderer.setFloat(this.transform.source, quad);
-    this.publish();
+    this.floatDirty = true;
+    this.statePending = true;
     this.options.onRepaint();
+  }
+
+  private flushFloat(): void {
+    if (!this.floatDirty) return;
+    this.floatDirty = false;
+    if (this.transform) this.renderer.setFloat(this.transform.source, this.transform.quad);
   }
 
   cancelTransform(): void {
     if (!this.transform) return;
+    this.floatDirty = false;
     this.renderer.cancelFloat();
     this.transform = null;
     this.publish();
@@ -986,6 +1058,7 @@ export class Painter {
     // Applied without moving anything: nothing to record.
     const original = rectQuad(transform.source.x, transform.source.y, transform.source.w, transform.source.h);
     if (transform.quad.every((p, i) => p.x === original[i]!.x && p.y === original[i]!.y)) return this.cancelTransform();
+    this.flushFloat();
     this.renderer.commitFloat();
     this.transform = null;
     // Where the pixels were, and where they are now.

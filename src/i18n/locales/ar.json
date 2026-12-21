@@ -343,7 +343,7 @@
   "select.toLayer": "قصّ إلى طبقة",
   "select.copyToLayer": "نسخ إلى طبقة",
   "toast.nothingHere": "لا عنصر هنا. المس جزءًا مرسومًا.",
-  "toast.nothingSelected": "لا شيء مرسوم داخل التحديد في هذه الطبقة.",
+  "toast.nothingSelected": "لا يوجد تحديد.",
   "anim.title": "التحريك",
   "anim.timeline": "شريط الإطارات",
   "anim.frames": "الإطارات ({count})",
@@ -614,6 +614,11 @@
   "toast.transformActive": "أنهِ التحويل أولًا: تطبيق أو إلغاء.",
   "toast.fillOutside": "المس داخل اللوحة لتعبئتها.",
   "toast.colorPicked": "التُقط اللون {hex}.",
-  "toast.nothingSelected": "لا يوجد تحديد.",
-  "eyedropper.label": "القطّارة"
+  "eyedropper.label": "القطّارة",
+  "move.lock": "قفل العنصر في مكانه",
+  "toast.elementLocked": "هذا العنصر مقفل. افتح قفله من لوحة الطبقات لتحريكه.",
+  "toast.elementLockedNow": "ثُبّت العنصر وقُفل في مكانه. فتح القفل من لوحة الطبقات.",
+  "layers.removeWhite": "إزالة الخلفية البيضاء",
+  "toast.whiteRemoved": "صار الأبيض شفافًا في هذه الطبقة.",
+  "toast.noWhite": "لا أبيض في هذه الطبقة لإزالته."
 }

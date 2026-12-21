@@ -436,12 +436,13 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         await painter.idle;
         // A newer press takes over if one began while pending work finished.
         if (grabToken !== token) return;
-        const id = painter.layerAt(point);
-        if (!id) {
+        const hit = painter.elementAt(point);
+        if (!hit || hit.locked) {
           painter.deselect();
-          showToast('toast.nothingHere');
+          showToast(hit ? 'toast.elementLocked' : 'toast.nothingHere');
           return;
         }
+        const id = hit.id;
         painter.deselect();
         painter.selectNode(id);
         if (painter.beginTransform() !== 'ok') return;

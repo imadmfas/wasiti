@@ -399,6 +399,20 @@ export function LayersPanel({ state, painter, side, onClose, onToast, onClear }:
               {t('bar.clear')}
             </button>
           )}
+          {node.kind === 'layer' && (
+            <button
+              class="btn"
+              onClick={() => {
+                void painter.removeWhite(id).then((result) => {
+                  if (result === true) onToast('toast.whiteRemoved');
+                  else if (result === false) onToast('toast.noWhite');
+                  else onToast(result === 'locked' ? 'toast.layerLocked' : 'toast.transformActive');
+                });
+              }}
+            >
+              {t('layers.removeWhite')}
+            </button>
+          )}
           <button
             class="btn danger"
             onClick={() => {

@@ -108,3 +108,55 @@ describe('palette extraction', () => {
     expect(extractPalette(noisy, 6).length).toBe(6);
   });
 });
+
+describe('white background removal', () => {
+  it('clears pure white and leaves colour and dark pixels untouched', async () => {
+    const { whiteToAlpha } = await import('../src/core/color/white');
+    const px = Uint8Array.of(255, 255, 255, 255, 200, 30, 30, 255, 0, 0, 0, 255, 120, 120, 120, 255);
+    expect(whiteToAlpha(px, false)).toBe(true);
+    expect([...px.subarray(0, 4)]).toEqual([0, 0, 0, 0]);
+    expect([...px.subarray(4, 8)]).toEqual([200, 30, 30, 255]);
+    expect([...px.subarray(8, 12)]).toEqual([0, 0, 0, 255]);
+    expect([...px.subarray(12, 16)]).toEqual([120, 120, 120, 255]);
+  });
+
+  it('fades near-white and takes the white back out of the colour', async () => {
+    const { whiteToAlpha } = await import('../src/core/color/white');
+    // Black line edge at 10% strength over white: 90% white.
+    const px = Uint8Array.of(230, 230, 230, 255);
+    whiteToAlpha(px, false);
+    // Half way through the 20% range: half opaque, and the colour underneath comes back darker than it looked.
+    expect(px[3]).toBeGreaterThan(110);
+    expect(px[3]).toBeLessThan(140);
+    expect(px[0]).toBeLessThan(215);
+    // Laid back over white it looks the same as before.
+    const a = px[3]! / 255;
+    expect(Math.abs(px[0]! * a + 255 * (1 - a) - 230)).toBeLessThan(3);
+  });
+
+  it('handles premultiplied pixels and reports when nothing changes', async () => {
+    const { whiteToAlpha } = await import('../src/core/color/white');
+    const white = Uint8Array.of(128, 128, 128, 128); // half-transparent white, premultiplied
+    expect(whiteToAlpha(white, true)).toBe(true);
+    expect([...white]).toEqual([0, 0, 0, 0]);
+    const red = Uint8Array.of(100, 0, 0, 128, 0, 0, 0, 0);
+    expect(whiteToAlpha(red, true)).toBe(false);
+    expect([...red]).toEqual([100, 0, 0, 128, 0, 0, 0, 0]);
+  });
+
+  it('leaves nothing for a second pass', async () => {
+    const { whiteToAlpha } = await import('../src/core/color/white');
+    for (const premultiplied of [true, false]) {
+      const px = new Uint8Array(4 * 256 * 8);
+      let seed = 7;
+      const next = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 255;
+      for (let i = 0; i < px.length; i += 4) {
+        const a = next();
+        px[i + 3] = a;
+        for (let c = 0; c < 3; c++) px[i + c] = premultiplied ? Math.round(((200 + (next() % 56)) * a) / 255) : 200 + (next() % 56);
+      }
+      whiteToAlpha(px, premultiplied);
+      expect(whiteToAlpha(px, premultiplied)).toBe(false);
+    }
+  });
+});

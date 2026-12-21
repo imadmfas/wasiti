@@ -284,11 +284,22 @@ export function TransformBar({ state, painter, mode, canDistort, onMode, onToast
       <button class="btn" onClick={onCopy}>
         {t('move.copy')}
       </button>
+      <button
+        class="icon-btn"
+        aria-label={t('move.lock')}
+        title={t('move.lock')}
+        onClick={() => {
+          painter.lockTransformed();
+          onToast('toast.elementLockedNow');
+        }}
+      >
+        <Icon name="lock" />
+      </button>
       <button class="btn danger" onClick={() => painter.deleteTransformed()}>
         {t('move.delete')}
       </button>
-      <button class="btn" onClick={() => painter.cancelTransform()}>
-        {t('transform.cancel')}
+      <button class="icon-btn" aria-label={t('transform.cancel')} title={t('transform.cancel')} onClick={() => painter.cancelTransform()}>
+        <Icon name="close" />
       </button>
       <button class="btn primary" onClick={() => painter.commitTransform()}>
         {t('transform.apply')}

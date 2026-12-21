@@ -1614,3 +1614,11 @@ button {
 .switch:disabled {
   opacity: 0.45;
 }
+
+/* On a phone the element bar holds six controls; tighter spacing keeps it to one row. */
+@media (max-width: 400px) {
+  .tool-options {
+    gap: 6px 4px;
+    padding: 6px;
+  }
+}
