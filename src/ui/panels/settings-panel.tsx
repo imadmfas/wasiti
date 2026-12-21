@@ -62,6 +62,7 @@ export function SettingsPanel(props: Props): JSX.Element {
           <h3 class="section-title">{t('settings.section.input')}</h3>
           <Toggle setting="drawWithFinger" label="settings.drawWithFinger" hint="settings.drawWithFinger.hint" />
           <Toggle setting="prediction" label="settings.prediction" hint="settings.prediction.hint" />
+          <Toggle setting="showPerf" label="settings.showPerf" hint="settings.showPerf.hint" />
 
           <div class="row">
             <span class="row-label">{t('settings.pressureCurve')}</span>

@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';
+import { useKeepTouch } from './keep-touch';
 import {
   isConvex,
   quadCenter,
@@ -55,6 +56,8 @@ function comfortable(q: Point[]): Point[] {
 export function TransformOverlay({ view, quad, mode, onChange }: Props): JSX.Element {
   const dragRef = useRef<{ grab: Grab; start: Quad; origin: Point } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+
+  useKeepTouch(svgRef);
 
   const toDoc = (e: PointerEvent): Point => {
     const rect = svgRef.current!.getBoundingClientRect();
@@ -137,10 +140,13 @@ export function TransformOverlay({ view, quad, mode, onChange }: Props): JSX.Ele
 
   return (
     <svg ref={svgRef} class="overlay" role="group">
+      <polygon points={outline} class="shade" />
       <polygon points={outline} class="body" aria-label={t('transform.move')} onPointerDown={begin({ kind: 'move' })} {...handlers} />
+      {screen !== exact && <polygon points={exactOutline} class="shade" />}
       {screen !== exact && <polygon points={exactOutline} class="guide" />}
       {mode === 'free' && (
         <>
+          <line x1={topMid.x} y1={topMid.y} x2={rotateAt.x} y2={rotateAt.y} class="shade" />
           <line x1={topMid.x} y1={topMid.y} x2={rotateAt.x} y2={rotateAt.y} class="guide" />
           {screen.map((p, i) => handle(mid(p, screen[(i + 1) % 4]!), { kind: 'edge', index: i }, t('transform.edge'), `e${i}`))}
           {handle(rotateAt, { kind: 'rotate' }, t('transform.rotate'), 'r', 'rotate')}

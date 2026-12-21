@@ -47,6 +47,8 @@ export interface Settings {
   drawWithFinger: boolean;
   /** Temporary look-ahead stroke in front of the pen. */
   prediction: boolean;
+  /** Shows renderer, canvas size and frame rate on the canvas, for reporting slowness. */
+  showPerf: boolean;
   /** Control points of the pressure response curve, sorted by x. */
   pressureCurve: CurvePoint[];
   /** Pressure used for devices that report none. */
@@ -126,6 +128,7 @@ export const DEFAULT_SETTINGS: Settings = {
   leftHanded: false,
   drawWithFinger: false,
   prediction: true,
+  showPerf: false,
   pressureCurve: LINEAR_PRESSURE.map((p) => ({ ...p })),
   defaultPressure: 0.5,
   stabilizer: 0,

@@ -620,5 +620,10 @@
   "toast.elementLockedNow": "ثُبّت العنصر وقُفل في مكانه. فتح القفل من لوحة الطبقات.",
   "layers.removeWhite": "إزالة الخلفية البيضاء",
   "toast.whiteRemoved": "صار الأبيض شفافًا في هذه الطبقة.",
-  "toast.noWhite": "لا أبيض في هذه الطبقة لإزالته."
+  "toast.noWhite": "لا أبيض في هذه الطبقة لإزالته.",
+  "settings.showPerf": "عرض قياس الأداء",
+  "settings.showPerf.hint": "يُظهر فوق اللوحة نوع المحرك وحجم اللوحة وعدد الإطارات في الثانية وأبطأ إطار. يفيد عند الإبلاغ عن بطء.",
+  "perf.readout": "{renderer} · {size} · {fps} إطار/ث · أبطأ إطار {worst} مث",
+  "perf.webgl2": "WebGL2",
+  "perf.canvas2d": "الوضع المحدود"
 }

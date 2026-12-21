@@ -1,5 +1,6 @@
 import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';
+import { useKeepTouch } from './keep-touch';
 import { activeGuide, symmetryCentre } from '../../app/assist';
 import { clipSegment, guideSegments, type Segment } from '../../core/guides/snap';
 import { symmetryAxes } from '../../core/guides/symmetry';
@@ -25,6 +26,7 @@ type ListKey = 'rulerLine' | 'vanishing' | 'symmetryCenter';
 export function GuidesOverlay({ view, docWidth, docHeight, handles }: Props): JSX.Element | null {
   const s = settings.value;
   const svgRef = useRef<SVGSVGElement>(null);
+  useKeepTouch(svgRef);
   const dragRef = useRef<{ key: ListKey; index: number } | null>(null);
   const guide = activeGuide(s);
   if (!guide && s.symmetry === 'none') return null;

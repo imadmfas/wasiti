@@ -169,6 +169,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   const supportsDistortRef = useRef(true);
 
   const [rendererKind, setRendererKind] = useState<'webgl2' | 'canvas2d'>('webgl2');
+  const [perf, setPerf] = useState<{ fps: number; worst: number } | null>(null);
   const [view, setViewState] = useState<ViewTransform>(viewRef.current);
   const [painterState, setPainterState] = useState<PainterState | null>(null);
   const [showLayers, setShowLayers] = useState(false);
@@ -604,7 +605,27 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
 
     let raf = 0;
     let lastAnts = 0;
+    // Frame pacing while something is being redrawn, for the optional readout.
+    let lastFrame = 0;
+    let wasDrawing = false;
+    let paced = { since: 0, frames: 0, total: 0, worst: 0 };
     const frame = (now: number): void => {
+      const drawing = dirtyRef.current;
+      if (settings.value.showPerf) {
+        // Only gaps between two consecutive redrawn frames say how fast redrawing is.
+        if (drawing && wasDrawing) {
+          const gap = now - lastFrame;
+          paced.frames++;
+          paced.total += gap;
+          paced.worst = Math.max(paced.worst, gap);
+        }
+        if (now - paced.since > 500) {
+          if (paced.frames > 0) setPerf({ fps: Math.round((1000 * paced.frames) / paced.total), worst: Math.round(paced.worst) });
+          paced = { since: now, frames: 0, total: 0, worst: 0 };
+        }
+      }
+      wasDrawing = drawing;
+      lastFrame = now;
       // The selection outline moves, so it is redrawn a few times a second.
       if (stateRef.current?.hasSelection && now - lastAnts > 120) {
         lastAnts = now;
@@ -881,20 +902,20 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   );
 
   /** Outline of the shape being dragged, converted to screen space. */
-  const renderDragShape = (shape: DragShape): JSX.Element => {
+  const drawDragShape = (shape: DragShape, look: string): JSX.Element => {
     const at = (p: Point): Point => docToScreen(view, p.x, p.y);
     if (shape.kind === 'line') {
       const a = at(shape.a);
       const b = at(shape.b);
-      return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} class="guide" />;
+      return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} class={look} />;
     }
     if (shape.kind === 'lasso') {
-      return <polygon points={shape.points.map((p) => `${at(p).x},${at(p).y}`).join(' ')} class="guide guide-fill" />;
+      return <polygon points={shape.points.map((p) => `${at(p).x},${at(p).y}`).join(' ')} class={look} />;
     }
     const { a, b } = shape;
     if (shape.kind === 'rect') {
       const corners = [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }].map(at);
-      return <polygon points={corners.map((p) => `${p.x},${p.y}`).join(' ')} class="guide guide-fill" />;
+      return <polygon points={corners.map((p) => `${p.x},${p.y}`).join(' ')} class={look} />;
     }
     const centre = at({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
     return (
@@ -904,10 +925,17 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         rx={(Math.abs(b.x - a.x) / 2) * view.scale}
         ry={(Math.abs(b.y - a.y) / 2) * view.scale}
         transform={`rotate(${(view.rotation * 180) / Math.PI} ${centre.x} ${centre.y})`}
-        class="guide guide-fill"
+        class={look}
       />
     );
   };
+  /** A dark line under the light one keeps the outline readable on any paper, without a filter. */
+  const renderDragShape = (shape: DragShape): JSX.Element => (
+    <>
+      {drawDragShape(shape, 'shade')}
+      {drawDragShape(shape, shape.kind === 'line' ? 'guide' : 'guide guide-fill')}
+    </>
+  );
 
   return (
     <div class="canvas-screen">
@@ -1110,6 +1138,16 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         </aside>
       )}
 
+      {s.showPerf && (
+        <div class="perf" role="status">
+          {t('perf.readout', {
+            renderer: t(rendererKind === 'webgl2' ? 'perf.webgl2' : 'perf.canvas2d'),
+            size: `${docW}×${docH}`,
+            fps: perf?.fps ?? 0,
+            worst: perf?.worst ?? 0,
+          })}
+        </div>
+      )}
       {toast && (
         <div class="toast" role="status">
           {toast}

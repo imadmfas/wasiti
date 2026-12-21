@@ -1178,13 +1178,20 @@ button {
   direction: ltr;
   pointer-events: none;
   overflow: visible;
+  /* Set on the root too: on its shapes alone the browser still claims a finger drag as a scroll and cancels it. */
+  touch-action: none;
 }
 .overlay .guide {
   fill: none;
   stroke: #ffffff;
   stroke-width: 1.5;
   stroke-dasharray: 6 5;
-  filter: drop-shadow(0 0 1px #000);
+}
+.overlay .shade {
+  fill: none;
+  stroke: rgb(0 0 0 / 55%);
+  stroke-width: 3.5;
+  pointer-events: none;
 }
 .overlay .guide-fill {
   fill: rgb(255 255 255 / 12%);
@@ -1207,7 +1214,6 @@ button {
   fill: rgb(255 255 255 / 4%);
   stroke: #ffffff;
   stroke-width: 1.5;
-  filter: drop-shadow(0 0 1px #000);
   pointer-events: all;
   touch-action: none;
   cursor: move;
@@ -1621,4 +1627,20 @@ button {
     gap: 6px 4px;
     padding: 6px;
   }
+}
+
+.perf {
+  position: absolute;
+  inset-block-start: calc(64px + env(safe-area-inset-top));
+  inset-inline: 0;
+  margin-inline: auto;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 70%);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
 }
