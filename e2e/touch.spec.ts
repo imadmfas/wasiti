@@ -50,7 +50,16 @@ for (const renderer of RENDERERS) {
       expect(isPaper(await studio.pixel(b))).toBe(true);
 
       // Quarter turn from the rotate handle.
-      const handle = (await page.locator('.overlay g[aria-label="مقبض التدوير"]').boundingBox())!;
+      // The frame is redrawn a frame after the element; wait until it has settled.
+      const rotate = page.locator('.overlay g[aria-label="مقبض التدوير"]');
+      let handle = (await rotate.boundingBox())!;
+      for (let i = 0; i < 20; i++) {
+        await page.waitForTimeout(200);
+        const again = (await rotate.boundingBox())!;
+        const still = again.x === handle.x && again.y === handle.y;
+        handle = again;
+        if (still) break;
+      }
       const from: Point = [handle.x + handle.width / 2, handle.y + handle.height / 2];
       const up = c[1] - from[1];
       await studio.drag(line(from, [c[0] + up, c[1]], 40));
