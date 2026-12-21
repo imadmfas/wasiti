@@ -1,4 +1,4 @@
-import { createDocument, surfaceIds, type DocState } from '../core/document/model';
+import { createDocument, shiftTexts, surfaceIds, type DocState } from '../core/document/model';
 import { unzip, zip, type ZipEntry } from '../core/format/zip';
 import { retile } from '../core/tiles/resize';
 import { TileGrid, TILE_SIZE } from '../core/tiles/tile-grid';
@@ -310,7 +310,7 @@ export async function resizeArt(id: string, width: number, height: number, dx: n
     for (const [surface, map] of bySurface) {
       for (const [index, pixels] of retile(map, from, to, dx, dy)) tiles.push({ surface, index, pixels });
     }
-    await saveArt(next.id, { ...loaded.doc, width, height }, tiles);
+    await saveArt(next.id, shiftTexts({ ...loaded.doc, width, height }, dx, dy), tiles);
   }
   for (const path of await files.list(frameFolder(id))) {
     const data = await files.read(path);

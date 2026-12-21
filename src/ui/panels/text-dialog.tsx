@@ -18,21 +18,27 @@ const ALIGNS: ReadonlyArray<{ value: TextAlign; label: MessageKey }> = [
 ];
 
 interface Props {
-  onConfirm: (text: string) => void;
+  /** Text being retyped: its words and its own colour. Absent for new text. */
+  edit?: { content: string; color: readonly [number, number, number] };
+  /** `keepColor` is true when retyped text should stay in its own colour, not take the current one. */
+  onConfirm: (text: string, keepColor: boolean) => void;
   onCancel: () => void;
 }
 
 /** Asks for the text to place, with its size, weight and alignment. */
-export function TextDialog({ onConfirm, onCancel }: Props): JSX.Element {
+export function TextDialog({ edit, onConfirm, onCancel }: Props): JSX.Element {
   const s = settings.value;
-  const [text, setText] = useState('');
+  const [text, setText] = useState(edit?.content ?? '');
+  const [keepColor, setKeepColor] = useState(true);
+  const title = t(edit ? 'text.editTitle' : 'text.title');
+  const shown = edit && keepColor ? edit.color : s.color;
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => field.current?.focus(), []);
   const empty = text.trim() === '';
   return (
     <Scrim onDismiss={onCancel}>
-      <div class="dialog text-dialog" role="dialog" aria-modal="true" aria-label={t('text.title')}>
-        <h2>{t('text.title')}</h2>
+      <div class="dialog text-dialog" role="dialog" aria-modal="true" aria-label={title}>
+        <h2>{title}</h2>
         <textarea
           ref={field}
           class="text-field"
@@ -40,8 +46,8 @@ export function TextDialog({ onConfirm, onCancel }: Props): JSX.Element {
           rows={3}
           value={text}
           placeholder={t('text.placeholder')}
-          aria-label={t('text.title')}
-          style={{ fontWeight: s.textWeight, textAlign: s.textAlign, color: cssColor(s.color) }}
+          aria-label={title}
+          style={{ fontWeight: s.textWeight, textAlign: s.textAlign, color: cssColor(shown) }}
           onInput={(e) => setText(e.currentTarget.value)}
         />
         <div class="row">
@@ -72,13 +78,23 @@ export function TextDialog({ onConfirm, onCancel }: Props): JSX.Element {
             </button>
           ))}
         </div>
-        <p class="hint">{t('text.hint')}</p>
+        {edit && (
+          <div class="segmented wide" role="group" aria-label={t('text.color')}>
+            <button aria-pressed={keepColor} onClick={() => setKeepColor(true)}>
+              {t('text.color.keep')}
+            </button>
+            <button aria-pressed={!keepColor} onClick={() => setKeepColor(false)}>
+              {t('text.color.current')}
+            </button>
+          </div>
+        )}
+        <p class="hint">{t(edit ? 'text.editHint' : 'text.hint')}</p>
         <div class="dialog-actions">
           <button class="btn" onClick={onCancel}>
             {t('common.cancel')}
           </button>
-          <button class="btn primary" disabled={empty} onClick={() => onConfirm(text)}>
-            {t('text.place')}
+          <button class="btn primary" disabled={empty} onClick={() => onConfirm(text, edit !== undefined && keepColor)}>
+            {t(edit ? 'text.update' : 'text.place')}
           </button>
         </div>
       </div>

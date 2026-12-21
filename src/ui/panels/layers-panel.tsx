@@ -89,6 +89,7 @@ interface Props {
   /** Asks to empty the active layer (the screen confirms first). */
   onClear: () => void;
   onAdjust: () => void;
+  onEditText: (id: string) => void;
 }
 
 interface Drag {
@@ -101,7 +102,7 @@ interface Drag {
   lineY: number;
 }
 
-export function LayersPanel({ state, painter, side, onClose, onToast, onClear, onAdjust }: Props): JSX.Element {
+export function LayersPanel({ state, painter, side, onClose, onToast, onClear, onAdjust, onEditText }: Props): JSX.Element {
   const { doc } = state;
   const rows = displayRows(doc);
   const listRef = useRef<HTMLDivElement>(null);
@@ -398,6 +399,11 @@ export function LayersPanel({ state, painter, side, onClose, onToast, onClear, o
           {node.kind === 'layer' && (
             <button class="btn" onClick={onClear}>
               {t('bar.clear')}
+            </button>
+          )}
+          {node.kind === 'layer' && node.text && (
+            <button class="btn" onClick={() => onEditText(id)}>
+              {t('layers.editText')}
             </button>
           )}
           {node.kind === 'layer' && (

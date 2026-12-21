@@ -5,7 +5,7 @@ import { imageOnDocument } from '../../app/import-image';
 import { createSession, type SaveState, type Session } from '../../app/session';
 import { createFloodService } from '../../app/flood-service';
 import { Painter, type PainterState, type StrokeTarget } from '../../app/painter';
-import { placeOnDocument, prepareTextFont, rasterizeText } from '../../app/text-raster';
+import { newTextOnDocument, prepareTextFont, retypedTextOnDocument, textTitle } from '../../app/text-raster';
 import { brushAssets } from '../../core/brush/shapes';
 import type { Rgb, ToolMode } from '../../core/brush/types';
 import { pushRecent, rgbToHex, sameColor } from '../../core/color/convert';
@@ -184,6 +184,9 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   const [picker, setPicker] = useState<{ x: number; y: number; color: Rgb } | null>(null);
   const [transformMode, setTransformMode] = useState<'free' | 'distort'>('free');
   const [textAt, setTextAt] = useState<Point | null>(null);
+  /** Id of the text layer being retyped. */
+  const [textEdit, setTextEdit] = useState<string | null>(null);
+  const openTextEditRef = useRef<(id: string) => void>(() => undefined);
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const playingRef = useRef(false);
@@ -536,6 +539,14 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       }
       if (tool === 'text') {
         if (at.x < 0 || at.y < 0 || at.x >= docW || at.y >= docH) return showToast('toast.textOutside');
+        // Touching text that is still editable opens it for retyping; anywhere else starts new text.
+        const hit = painter.textAt(at);
+        if (hit) {
+          if (hit.locked) return showToast('toast.elementLocked');
+          painter.selectNode(hit.id);
+          openTextEditRef.current(hit.id);
+          return;
+        }
         setTextAt(at);
         return;
       }
@@ -844,16 +855,40 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
     const cfg = settings.value;
     const style = { size: cfg.textSize, weight: cfg.textWeight, align: cfg.textAlign, color: cfg.color };
     await prepareTextFont(style, text);
-    const image = rasterizeText(text, style);
-    if (!image) return;
-    const placed = placeOnDocument(image, docW, docH, at.x, at.y);
-    const title = text.trim().replace(/\s+/g, ' ');
-    const name = t('text.layerName', { text: title.length > 18 ? `${title.slice(0, 18)}…` : title });
-    const result = await painter.addImageLayer(name, placed.pixels, placed.box);
+    const placed = newTextOnDocument(text, style, docW, docH, at.x, at.y);
+    if (!placed) return;
+    const result = await painter.addImageLayer(t('text.layerName', { text: textTitle(text) }), placed.pixels, placed.box, placed.source);
     if (result === 'full') return showToast('toast.layerLimit');
     if (result !== 'ok') return;
     noteColorUse();
     beginTransform();
+  };
+
+  /** Opens a text layer's words for retyping, with the size, weight and alignment it was set in. */
+  const openTextEdit = (id: string): void => {
+    const source = painterRef.current?.textOf(id);
+    if (!source) return;
+    updateSettings({ textSize: source.size, textWeight: source.weight, textAlign: source.align });
+    setShowLayers(false);
+    setTextEdit(id);
+  };
+  openTextEditRef.current = openTextEdit;
+
+  /** Redraws the text layer from what was typed, in the place and at the scale it already had. */
+  const retypeText = async (text: string, keepColor: boolean): Promise<void> => {
+    const id = textEdit;
+    const painter = painterRef.current;
+    setTextEdit(null);
+    const previous = id ? painter?.textOf(id) : null;
+    if (!id || !painter || !previous) return;
+    const cfg = settings.value;
+    const style = { size: cfg.textSize, weight: cfg.textWeight, align: cfg.textAlign, color: keepColor ? previous.color : cfg.color };
+    await prepareTextFont(style, text);
+    const placed = retypedTextOnDocument(text, style, previous, docW, docH);
+    if (!placed) return;
+    const result = painter.replaceText(id, t('text.layerName', { text: textTitle(text) }), placed.pixels, placed.box, placed.source);
+    if (result === 'locked') showToast('toast.layerLocked');
+    else if (result === 'ok' && !keepColor) noteColorUse();
   };
 
   /** Brings a picture in as a new layer, fitted to the paper and ready to be placed. */
@@ -942,6 +977,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   backRef.current = () => {
     if (playing) setPlaying(false);
     else if (textAt) setTextAt(null);
+    else if (textEdit) setTextEdit(null);
     else if (panel === 'brushEdit') setPanel('brushes');
     else if (panel) setPanel(null);
     else if (showLayers) setShowLayers(false);
@@ -1173,6 +1209,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
           onClose={() => setShowLayers(false)}
           onToast={showToast}
           onClear={() => setPanel('clear')}
+          onEditText={openTextEdit}
           onAdjust={() => {
             void painter.beginAdjust().then((result) => {
               if (result === 'ok') {
@@ -1272,6 +1309,13 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         <AssistPanel docWidth={docW} docHeight={docH} flipped={view.flipped === true} onFlip={() => flipRef.current()} onClose={() => setPanel(null)} />
       )}
       {textAt && <TextDialog onConfirm={(text) => void placeText(text)} onCancel={() => setTextAt(null)} />}
+      {textEdit && painter?.textOf(textEdit) && (
+        <TextDialog
+          edit={painter.textOf(textEdit)!}
+          onConfirm={(text, keepColor) => void retypeText(text, keepColor)}
+          onCancel={() => setTextEdit(null)}
+        />
+      )}
       {panel === 'clear' && (
         <ConfirmDialog
           title={t('clear.title')}

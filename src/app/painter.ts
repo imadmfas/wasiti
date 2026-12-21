@@ -36,7 +36,9 @@ import {
   ungroup,
   type DocState,
   type NodePatch,
+  setLayerText,
 } from '../core/document/model';
+import { movedText, type TextSource } from '../core/document/text';
 import { isBlank, TileGrid } from '../core/tiles/tile-grid';
 import { TileStore } from '../core/tiles/tile-store';
 import { History, type HistoryEntry, type TileChange } from '../core/undo/history';
@@ -695,12 +697,73 @@ export class Painter {
   }
 
   /** Records a stroke the renderer has just merged into `surface`. */
-  commitStroke(surface: string, touched: ReadonlySet<number>): void {
+  commitStroke(surface: string, touched: ReadonlySet<number>, doc?: { docBefore: DocState; docAfter: DocState }): void {
     if (touched.size === 0) return;
     const pending = this.read(surface, touched);
     this.enqueue(async () => {
-      this.history.push({ changes: await this.capture(surface, pending) });
+      this.history.push({ changes: await this.capture(surface, pending), ...doc });
     });
+  }
+
+  /**
+   * The topmost visible text layer whose block lies under a point. The whole
+   * block counts, not only the letters, so a touch between letters still finds it.
+   */
+  textAt(point: Point): { id: string; locked: boolean } | null {
+    const inside = (q: readonly Point[]): boolean => {
+      let sign = 0;
+      for (let i = 0; i < 4; i++) {
+        const a = q[i]!;
+        const b = q[(i + 1) % 4]!;
+        const cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+        if (cross === 0) continue;
+        if (sign !== 0 && Math.sign(cross) !== sign) return false;
+        sign = Math.sign(cross);
+      }
+      return true;
+    };
+    const shown = this.doc.animation ? frameView(this.doc, currentFrame(this.doc), 0) : this.doc;
+    for (let i = shown.nodes.length - 1; i >= 0; i--) {
+      const node = shown.nodes[i]!;
+      if (!node.visible) continue;
+      const layers = node.kind === 'layer' ? [node] : [...node.children].reverse();
+      for (const layer of layers) {
+        if (layer.visible && layer.text && inside(layer.text.quad)) return { id: layer.id, locked: layer.locked || (node.kind === 'group' && node.locked) };
+      }
+    }
+    return null;
+  }
+
+  /** The text a layer was set from, while it can still be typed again. */
+  textOf(id: string): TextSource | null {
+    const node = locate(this.doc, id)?.node;
+    return node?.kind === 'layer' ? (node.text ?? null) : null;
+  }
+
+  /**
+   * Redraws a text layer from retyped text: everything on the layer is
+   * replaced by `pixels` (document-sized, premultiplied), as one undo step.
+   */
+  replaceText(id: string, name: string, pixels: Uint8Array, box: { x: number; y: number; w: number; h: number }, text: TextSource): 'ok' | 'locked' | 'busy' | 'gone' {
+    if (this.transform || this.adjusting || this.restoring > 0 || this.working > 0) return 'busy';
+    const layer = locate(this.doc, id)?.node;
+    if (!layer || layer.kind !== 'layer') return 'gone';
+    if (paintBlock(this.doc, id) === 'locked') return 'locked';
+    this.setSelection(null);
+    const docBefore = this.doc;
+    const docAfter = patchNode(setLayerText(this.doc, id, text), id, { name });
+    const touched = new Set<number>();
+    for (const [index] of this.stores.get(id)?.entries() ?? []) touched.add(index);
+    this.grid.addTilesInBox(box.x, box.y, box.x + box.w - 1, box.y + box.h - 1, touched);
+    this.renderer.clearSurface(id);
+    this.renderer.loadStroke(
+      { target: id, mode: 'paint', alphaLock: false, opacity: 1, shape: 'round', hardness: 1, grain: 'none', grainScale: 256, grainStrength: 0 },
+      pixels,
+    );
+    this.renderer.commitStroke();
+    this.setDoc(docAfter);
+    this.commitStroke(id, touched, { docBefore, docAfter });
+    return 'ok';
   }
 
   // ---- undo / redo -------------------------------------------------------
@@ -927,7 +990,8 @@ export class Painter {
       },
     ];
     this.renderer.flatten(ops, lower.id);
-    const next = setActive(removeNode(docBefore, id), lower.id);
+    // The merged layer is no longer only text.
+    const next = setLayerText(setActive(removeNode(docBefore, id), lower.id), lower.id, null);
     // Every tile either layer had paint on may have changed.
     const touched = new Set<number>();
     for (const surface of [lower.id, upper.id]) {
@@ -1057,12 +1121,18 @@ export class Painter {
    * the active one, as a single undo step. The selection is dropped so it
    * cannot crop the result. Resolves once the layer's content is recorded.
    */
-  async addImageLayer(name: string, pixels: Uint8Array, box: { x: number; y: number; w: number; h: number }): Promise<'ok' | 'full' | 'busy'> {
+  async addImageLayer(
+    name: string,
+    pixels: Uint8Array,
+    box: { x: number; y: number; w: number; h: number },
+    text?: TextSource,
+  ): Promise<'ok' | 'full' | 'busy'> {
     if (this.transform || this.restoring > 0 || this.working > 0) return 'busy';
     if (!this.hasRoom) return 'full';
     this.setSelection(null);
     const docBefore = this.doc;
-    const next = addLayer(this.doc, name);
+    const added = addLayer(this.doc, name);
+    const next = text ? setLayerText(added, added.activeId, text) : added;
     this.doc = next;
     this.syncSurfaces();
     this.setDoc(next);
@@ -1224,6 +1294,14 @@ export class Painter {
     this.renderer.setSelection(null);
     this.publish();
     this.options.onRepaint();
+    // A text layer's block moves with its pixels; a bend ends its editability.
+    const layer = locate(this.doc, transform.surface)?.node;
+    if (layer?.kind === 'layer' && layer.text) {
+      const docBefore = this.doc;
+      const docAfter = setLayerText(this.doc, layer.id, movedText(layer.text, transform.source, transform.quad));
+      this.setDoc(docAfter);
+      return this.commitStroke(transform.surface, touched, { docBefore, docAfter });
+    }
     this.commitStroke(transform.surface, touched);
   }
 

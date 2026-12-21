@@ -1,3 +1,5 @@
+import { shiftedText, type TextSource } from './text';
+
 /**
  * The layer tree of a document, as plain immutable data. Every function here
  * returns a new state and leaves its input untouched, which is what lets the
@@ -50,6 +52,8 @@ export interface LayerNode extends NodeBase {
   clip: boolean;
   /** Layer mask, or null when the layer has none. */
   mask: { enabled: boolean } | null;
+  /** Set on layers made by the text tool, for as long as the text can be typed again. */
+  text?: TextSource;
 }
 
 export interface GroupNode extends NodeBase {
@@ -309,6 +313,22 @@ export type NodePatch = Partial<
   Pick<LayerNode, 'name' | 'visible' | 'locked' | 'opacity' | 'blend' | 'alphaLock' | 'clip'> &
     Pick<GroupNode, 'collapsed'>
 >;
+
+/** Attaches text source to a layer, or removes it with null. */
+export function setLayerText(doc: DocState, id: string, text: TextSource | null): DocState {
+  return replaceNode(doc, id, (node) => {
+    if (node.kind !== 'layer') return node;
+    const { text: _old, ...plain } = node;
+    return text ? { ...plain, text } : plain;
+  });
+}
+
+/** Moves every text layer's block by (dx, dy), for a canvas whose contents were shifted. */
+export function shiftTexts(doc: DocState, dx: number, dy: number): DocState {
+  let next = doc;
+  for (const layer of allLayers(doc)) if (layer.text) next = setLayerText(next, layer.id, shiftedText(layer.text, dx, dy));
+  return next;
+}
 
 export function patchNode(doc: DocState, id: string, patch: NodePatch): DocState {
   return replaceNode(doc, id, (node) => {
