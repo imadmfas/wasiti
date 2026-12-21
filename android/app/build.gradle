@@ -55,7 +55,7 @@ android {
             if (keystoreFile.exists()) { signingConfig signingConfigs.release }
             // The app is web code in a thin shell; shrinking the shell saves little and risks the plugins' reflection.
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 }
