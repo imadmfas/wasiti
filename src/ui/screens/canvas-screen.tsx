@@ -11,6 +11,7 @@ import type { Rgb, ToolMode } from '../../core/brush/types';
 import { pushRecent, rgbToHex, sameColor } from '../../core/color/convert';
 import { createSnapper } from '../../core/guides/snap';
 import { clamp, monotoneCurve } from '../../core/math/curve';
+import { translateQuad, type Quad } from '../../core/transform/homography';
 import { ellipseMask, polygonMask, rectMask } from '../../core/selection/mask';
 import type { Shape } from '../../core/shapes/recognize';
 import { TILE_SIZE } from '../../core/tiles/tile-grid';
@@ -337,7 +338,9 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
     type Action =
       | { kind: 'stroke'; stroke: BrushStroke; surface: string; smart: boolean }
       | { kind: 'pick' }
-      | { kind: 'press'; tool: Exclude<AppTool, ToolMode>; shape: DragShape | null };
+      /** Dragging an element picked with the move tool: its box follows the pointer. */
+      | { kind: 'object'; start: Point; quad: Quad }
+      | { kind: 'press'; tool: Exclude<AppTool, ToolMode | 'move'>; shape: DragShape | null };
     let action: Action | null = null;
     let pressStart: RawSample | null = null;
     let lastSample: RawSample | null = null;
@@ -415,6 +418,41 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       dirtyRef.current = true;
     };
 
+    /**
+     * Move tool: a press outside the box being placed settles it, then takes
+     * hold of whatever is painted under the pointer, on its own layer, ready
+     * to be dragged in the same gesture.
+     */
+    let grabToken = 0;
+    const grabObject = (sample: RawSample): void => {
+      const point = toDoc(sample);
+      pressStart = sample;
+      lastSample = sample;
+      moved = false;
+      busyRef.current = true;
+      const token = ++grabToken;
+      void (async () => {
+        if (stateRef.current?.transform) painter.commitTransform();
+        await painter.idle;
+        // A newer press takes over if one began while pending work finished.
+        if (grabToken !== token) return;
+        const id = painter.layerAt(point);
+        if (!id) {
+          painter.deselect();
+          showToast('toast.nothingHere');
+          return;
+        }
+        painter.deselect();
+        painter.selectNode(id);
+        if (painter.beginTransform() !== 'ok') return;
+        setTransformMode('free');
+        const quad = painter.state.transform?.quad;
+        // Still pressed: the element follows the pointer. A quick tap only takes hold of it.
+        if (quad && pressStart === sample) action = { kind: 'object', start: point, quad };
+        dirtyRef.current = true;
+      })();
+    };
+
     const shapeFor = (tool: Exclude<AppTool, ToolMode>, a: Point, b: Point, previous: DragShape | null): DragShape | null => {
       if (tool === 'gradient') return { kind: 'line', a, b };
       if (tool !== 'select') return null;
@@ -480,6 +518,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         setView,
         strokeStart: (sample) => {
           if (playingRef.current) return showToast('toast.playing');
+          if (settings.value.tool === 'move') return grabObject(sample);
           if (stateRef.current?.transform) return showToast('toast.transformActive');
           pressStart = sample;
           lastSample = sample;
@@ -515,6 +554,9 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
             }
           } else if (action.kind === 'pick') {
             updatePicker(last);
+          } else if (action.kind === 'object') {
+            const now = toDoc(last);
+            painter.setTransformQuad(translateQuad(action.quad, now.x - action.start.x, now.y - action.start.y));
           } else if (moved) {
             action.shape = shapeFor(action.tool, toDoc(pressStart), toDoc(last), action.shape);
             setDragShape(action.shape);
@@ -633,7 +675,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         else if (e.key === 'Escape') painter?.cancelTransform();
         return;
       }
-      const tools: Record<string, AppTool> = { b: 'paint', e: 'erase', s: 'smudge', g: 'fill', m: 'select', t: 'text' };
+      const tools: Record<string, AppTool> = { b: 'paint', e: 'erase', s: 'smudge', g: 'fill', m: 'select', t: 'text', v: 'move' };
       if (e.key === 'Tab') {
         e.preventDefault();
         setHidden(!uiHiddenRef.current);
@@ -666,6 +708,50 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
     else if (result === 'locked') showToast('toast.layerLocked');
     else if (result === 'hidden') showToast('toast.layerHidden');
     else if (result === 'group') showToast('toast.groupSelected');
+  };
+
+  /** Puts the selection on its own layer (cut or copy) and opens it for placing. */
+  const liftSelection = async (copy: boolean): Promise<void> => {
+    const painter = painterRef.current;
+    const doc = stateRef.current?.doc;
+    if (!painter || !doc) return;
+    const result = await painter.liftSelection(t('move.objectName', { n: num(doc.nextId) }), copy);
+    if (result === 'ok') {
+      updateSettings({ tool: 'move' });
+      beginTransform();
+    } else if (result === 'empty') showToast('toast.nothingSelected');
+    else if (result === 'full') showToast('toast.layerLimit');
+    else if (result === 'locked') showToast('toast.layerLocked');
+    else if (result === 'hidden') showToast('toast.layerHidden');
+    else if (result === 'group') showToast('toast.groupSelected');
+  };
+
+  /** Settles the element being placed and carries on with a copy of it, nudged aside so it can be seen. */
+  const copyObject = async (): Promise<void> => {
+    const painter = painterRef.current;
+    const state = stateRef.current;
+    if (!painter || !state?.transform) return;
+    const partial = state.hasSelection;
+    // A transform always works on the active layer.
+    const sourceId = state.doc.activeId;
+    const sourceName = state.doc.nodes.flatMap((n) => (n.kind === 'group' ? n.children : [n])).find((n) => n.id === sourceId)?.name ?? '';
+    const name = t('move.copyName', { name: sourceName });
+    if (partial) {
+      // A selected part: copy it to a layer first, at its original place.
+      painter.cancelTransform();
+      const result = await painter.liftSelection(name, true);
+      if (result !== 'ok') return showToast(result === 'full' ? 'toast.layerLimit' : 'toast.nothingSelected');
+    } else {
+      painter.commitTransform();
+      await painter.idle;
+      if (!painter.duplicate(sourceId, name)) return showToast('toast.layerLimit');
+      await painter.idle;
+    }
+    if (painter.beginTransform() !== 'ok') return;
+    setTransformMode('free');
+    const quad = painter.state.transform?.quad;
+    const nudge = 24 / viewRef.current.scale;
+    if (quad) painter.setTransformQuad(translateQuad(quad, nudge, nudge));
   };
 
   /** Sets the typed text on a new layer at the tapped point and opens it for positioning. */
@@ -916,10 +1002,17 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
               canDistort={supportsDistortRef.current}
               onMode={setTransformMode}
               onToast={showToast}
+              onCopy={() => void copyObject()}
             />
           )}
           {painter && painterState && !transform && (
-            <ToolOptions state={painterState} painter={painter} onToast={showToast} onBlocked={reportBlock} />
+            <ToolOptions
+            state={painterState}
+            painter={painter}
+            onToast={showToast}
+            onBlocked={reportBlock}
+            onLift={(copy) => void liftSelection(copy)}
+          />
           )}
 
           <nav class="toolbar" aria-label={t('tool.paint')}>
@@ -931,8 +1024,12 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
                   aria-label={t(tool.label)}
                   title={t(tool.label)}
                   aria-pressed={s.tool === tool.mode}
-                  disabled={transform !== null}
-                  onClick={() => updateSettings({ tool: tool.mode })}
+                  disabled={transform !== null && s.tool !== 'move'}
+                  onClick={() => {
+                    // Leaving the move tool settles the element it was holding.
+                    if (transform) painter?.commitTransform();
+                    updateSettings({ tool: tool.mode });
+                  }}
                 >
                   <Icon name={tool.icon} />
                 </button>
@@ -941,12 +1038,17 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
             <div class="toolbar-group">
               <button
                 class="icon-btn"
-                aria-label={t('tool.transform')}
-                title={t('tool.transform')}
-                aria-pressed={transform !== null}
-                onClick={() => (transform ? showToast('toast.transformActive') : beginTransform())}
+                aria-label={t('tool.move')}
+                title={t('tool.move')}
+                aria-pressed={s.tool === 'move'}
+                onClick={() => {
+                  if (s.tool === 'move') return;
+                  updateSettings({ tool: 'move' });
+                  // Start with what is already chosen: the selection, or the active layer.
+                  if (!transform && painterRef.current?.beginTransform() === 'ok') setTransformMode('free');
+                }}
               >
-                <Icon name="transform" />
+                <Icon name="move" />
               </button>
               <button
                 class="brush-btn"

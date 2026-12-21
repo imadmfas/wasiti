@@ -10,6 +10,8 @@ import { Icon } from '../components/icon';
 
 /** Folded options leave the paper free on small screens; the choice lasts for the session. */
 const folded = signal(false);
+/** Whether the less-used transform controls (mode, flips, reset) are showing. */
+const transformMore = signal(false);
 
 function Strip(props: { label: MessageKey; children: ComponentChildren }): JSX.Element {
   const isFolded = folded.value;
@@ -105,10 +107,12 @@ interface Props {
   painter: Painter;
   onToast: (key: MessageKey) => void;
   onBlocked: (target: StrokeTarget) => void;
+  /** Puts the selection on a layer of its own (cut or copy) and opens it for placing. */
+  onLift: (copy: boolean) => void;
 }
 
 /** Options strip for the fill, gradient and selection tools. */
-export function ToolOptions({ state, painter, onToast, onBlocked }: Props): JSX.Element | null {
+export function ToolOptions({ state, painter, onToast, onBlocked, onLift }: Props): JSX.Element | null {
   const s = settings.value;
   if (s.tool === 'fill') {
     return (
@@ -190,9 +194,22 @@ export function ToolOptions({ state, painter, onToast, onBlocked }: Props): JSX.
         >
           {t('select.erase')}
         </button>
+        <button class="btn" onClick={needSelection(() => onLift(false))}>
+          {t('select.toLayer')}
+        </button>
+        <button class="btn" onClick={needSelection(() => onLift(true))}>
+          {t('select.copyToLayer')}
+        </button>
         <button class="btn" onClick={needSelection(() => painter.deselect())}>
           {t('select.none')}
         </button>
+      </Strip>
+    );
+  }
+  if (s.tool === 'move') {
+    return (
+      <Strip label="tool.move">
+        <span class="fold-label">{t('move.hint')}</span>
       </Strip>
     );
   }
@@ -213,40 +230,62 @@ interface TransformProps {
   canDistort: boolean;
   onMode: (mode: 'free' | 'distort') => void;
   onToast: (key: MessageKey) => void;
+  /** Leaves the element where it is and continues with a copy of it. */
+  onCopy: () => void;
 }
 
 /** Controls shown while part of a layer is lifted for repositioning. */
-export function TransformBar({ state, painter, mode, canDistort, onMode, onToast }: TransformProps): JSX.Element | null {
+export function TransformBar({ state, painter, mode, canDistort, onMode, onToast, onCopy }: TransformProps): JSX.Element | null {
   const transform = state.transform;
   if (!transform) return null;
+  const more = transformMore.value;
   return (
     <div class="tool-options" role="toolbar" aria-label={t('tool.transform')}>
-      <Segmented<'free' | 'distort'>
-        label="transform.mode"
-        value={mode}
-        options={[
-          { value: 'free', label: 'transform.free' },
-          { value: 'distort', label: 'transform.distort' },
-        ]}
-        onChange={(next) => {
-          if (next === 'distort' && !canDistort) onToast('transform.distortUnavailable');
-          else onMode(next);
-        }}
-      />
-      <button class="btn" onClick={() => painter.setTransformQuad(flipQuad(transform.quad, 'horizontal'))}>
-        {t('transform.flipH')}
-      </button>
-      <button class="btn" onClick={() => painter.setTransformQuad(flipQuad(transform.quad, 'vertical'))}>
-        {t('transform.flipV')}
-      </button>
       <button
-        class="btn"
-        onClick={() => {
-          const { x, y, w, h } = transform.source;
-          painter.setTransformQuad(rectQuad(x, y, w, h));
-        }}
+        class="icon-btn fold"
+        aria-expanded={more}
+        aria-label={t(more ? 'transform.less' : 'transform.more')}
+        title={t(more ? 'transform.less' : 'transform.more')}
+        onClick={() => (transformMore.value = !more)}
       >
-        {t('transform.reset')}
+        <Icon name="more" />
+      </button>
+      {more && (
+        <>
+          <Segmented<'free' | 'distort'>
+            label="transform.mode"
+            value={mode}
+            options={[
+              { value: 'free', label: 'transform.free' },
+              { value: 'distort', label: 'transform.distort' },
+            ]}
+            onChange={(next) => {
+              if (next === 'distort' && !canDistort) onToast('transform.distortUnavailable');
+              else onMode(next);
+            }}
+          />
+          <button class="btn" onClick={() => painter.setTransformQuad(flipQuad(transform.quad, 'horizontal'))}>
+            {t('transform.flipH')}
+          </button>
+          <button class="btn" onClick={() => painter.setTransformQuad(flipQuad(transform.quad, 'vertical'))}>
+            {t('transform.flipV')}
+          </button>
+          <button
+            class="btn"
+            onClick={() => {
+              const { x, y, w, h } = transform.source;
+              painter.setTransformQuad(rectQuad(x, y, w, h));
+            }}
+          >
+            {t('transform.reset')}
+          </button>
+        </>
+      )}
+      <button class="btn" onClick={onCopy}>
+        {t('move.copy')}
+      </button>
+      <button class="btn danger" onClick={() => painter.deleteTransformed()}>
+        {t('move.delete')}
       </button>
       <button class="btn" onClick={() => painter.cancelTransform()}>
         {t('transform.cancel')}

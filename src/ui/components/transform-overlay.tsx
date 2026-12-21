@@ -25,6 +25,24 @@ type Grab =
 
 const mid = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
+/** Smallest side, in CSS pixels, of the frame the handles sit on. */
+const MIN_FRAME = 116;
+
+/** The quad grown about its centre until each side reaches `MIN_FRAME`; larger quads are returned as they are. */
+function comfortable(q: Point[]): Point[] {
+  const [a, b, , d] = q as [Point, Point, Point, Point];
+  const w = Math.hypot(b.x - a.x, b.y - a.y);
+  const h = Math.hypot(d.x - a.x, d.y - a.y);
+  if (w >= MIN_FRAME && h >= MIN_FRAME) return q;
+  const u = w > 1e-6 ? { x: (b.x - a.x) / w, y: (b.y - a.y) / w } : { x: 1, y: 0 };
+  const v = h > 1e-6 ? { x: (d.x - a.x) / h, y: (d.y - a.y) / h } : { x: -u.y, y: u.x };
+  const pu = Math.max(0, (MIN_FRAME - w) / 2);
+  const pv = Math.max(0, (MIN_FRAME - h) / 2);
+  const su = [-1, 1, 1, -1];
+  const sv = [-1, -1, 1, 1];
+  return q.map((p, i) => ({ x: p.x + u.x * pu * su[i]! + v.x * pv * sv[i]!, y: p.y + u.y * pu * su[i]! + v.y * pv * sv[i]! }));
+}
+
 /**
  * Handles for repositioning a lifted selection. Geometry is kept in
  * document space; the overlay only converts to and from screen space, so it
@@ -94,8 +112,13 @@ export function TransformOverlay({ view, quad, mode, onChange }: Props): JSX.Ele
     dragRef.current = null;
   };
 
-  const screen = quad.map((p) => docToScreen(view, p.x, p.y));
+  const exact = quad.map((p) => docToScreen(view, p.x, p.y));
+  // A small element would vanish under its own handles, so in free mode they
+  // sit on a frame grown to a comfortable size around it. Dragging works by
+  // how far the pointer travels, so the handles need not touch the element.
+  const screen = mode === 'free' ? comfortable(exact) : exact;
   const outline = screen.map((p) => `${p.x},${p.y}`).join(' ');
+  const exactOutline = exact.map((p) => `${p.x},${p.y}`).join(' ');
   const topMid = mid(screen[0]!, screen[1]!);
   const bottomMid = mid(screen[2]!, screen[3]!);
   const upLength = Math.max(1, Math.hypot(topMid.x - bottomMid.x, topMid.y - bottomMid.y));
@@ -115,6 +138,7 @@ export function TransformOverlay({ view, quad, mode, onChange }: Props): JSX.Ele
   return (
     <svg ref={svgRef} class="overlay" role="group">
       <polygon points={outline} class="body" aria-label={t('transform.move')} onPointerDown={begin({ kind: 'move' })} {...handlers} />
+      {screen !== exact && <polygon points={exactOutline} class="guide" />}
       {mode === 'free' && (
         <>
           <line x1={topMid.x} y1={topMid.y} x2={rotateAt.x} y2={rotateAt.y} class="guide" />

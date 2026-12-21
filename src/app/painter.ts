@@ -16,6 +16,7 @@ import {
   addRootLayer,
   setAnimation,
   type AnimationSettings,
+  type LayerNode,
   allLayers,
   createDocument,
   duplicateLayer,
@@ -313,6 +314,105 @@ export class Painter {
     this.plan = this.planFor(this.doc);
     this.planRevision++;
     this.options.onRepaint();
+  }
+
+  // ---- objects --------------------------------------------------------------
+
+  /**
+   * The topmost layer that has paint under a document point and can be
+   * moved: visible, unlocked, and in the frame on show when animating.
+   */
+  layerAt(point: Point): string | null {
+    const x = Math.floor(point.x);
+    const y = Math.floor(point.y);
+    if (x < 0 || y < 0 || x >= this.grid.width || y >= this.grid.height) return null;
+    const hit = new Set<number>();
+    this.grid.addTilesInBox(x, y, x, y, hit);
+    const [index] = hit;
+    if (index === undefined) return null;
+    const rect = this.grid.rect(index);
+    const offset = ((y - rect.y) * rect.w + (x - rect.x)) * 4 + 3;
+    const painted = (layer: LayerNode): boolean =>
+      layer.visible && !layer.locked && (this.stores.get(layer.id)?.get(index)?.rawNow?.[offset] ?? 0) > 8;
+    const shown = this.doc.animation ? frameView(this.doc, currentFrame(this.doc), 0) : this.doc;
+    for (let i = shown.nodes.length - 1; i >= 0; i--) {
+      const node = shown.nodes[i]!;
+      if (node.kind === 'layer') {
+        if (painted(node)) return node.id;
+      } else if (node.visible) {
+        for (let j = node.children.length - 1; j >= 0; j--) if (painted(node.children[j]!)) return node.children[j]!.id;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Puts the selected part of the active layer on a new layer of its own,
+   * leaving the original in place (`copy`) or cutting it out. Feathered
+   * edges are kept. The selection is dropped afterwards.
+   */
+  async liftSelection(name: string, copy: boolean): Promise<'ok' | 'empty' | 'full' | 'busy' | 'locked' | 'hidden' | 'group'> {
+    if (this.transform || this.restoring > 0) return 'busy';
+    const block = paintBlock(this.doc, this.doc.activeId);
+    if (block) return block;
+    if (!this.hasRoom) return 'full';
+    await this.idle;
+    const selection = this.selection;
+    const layer = activeLayer(this.doc);
+    const store = layer && this.stores.get(layer.id);
+    const { width, height } = this.grid;
+    const box = selection && maskBounds(selection, width, height);
+    if (!selection || !store || !box) return 'empty';
+    const pixels = new Uint8Array(width * height * 4);
+    let any = false;
+    for (const [index, ref] of store.entries()) {
+      const raw = ref.rawNow;
+      if (!raw) continue;
+      const rect = this.grid.rect(index);
+      const x0 = Math.max(rect.x, box.x);
+      const x1 = Math.min(rect.x + rect.w, box.x + box.w);
+      const y0 = Math.max(rect.y, box.y);
+      const y1 = Math.min(rect.y + rect.h, box.y + box.h);
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const keep = selection[y * width + x]!;
+          if (keep === 0) continue;
+          const from = ((y - rect.y) * rect.w + (x - rect.x)) * 4;
+          const alpha = raw[from + 3]!;
+          if (alpha === 0) continue;
+          const to = (y * width + x) * 4;
+          // The new layer takes premultiplied colour, scaled by how strongly the pixel is selected.
+          const k = (store.premultiplied ? 1 : alpha / 255) * (keep / 255);
+          pixels[to] = Math.round(raw[from]! * k);
+          pixels[to + 1] = Math.round(raw[from + 1]! * k);
+          pixels[to + 2] = Math.round(raw[from + 2]! * k);
+          pixels[to + 3] = Math.round((alpha * keep) / 255);
+          any = true;
+        }
+      }
+    }
+    if (!any) return 'empty';
+    if (!copy) {
+      this.eraseSelection();
+      await this.idle;
+    }
+    return this.addImageLayer(name, pixels, box);
+  }
+
+  /**
+   * Removes what is being transformed: the selected part of the layer, or
+   * the whole layer when nothing is selected (the last layer is emptied
+   * rather than removed).
+   */
+  deleteTransformed(): void {
+    const transform = this.transform;
+    if (!transform) return;
+    const partial = this.selection !== null;
+    this.cancelTransform();
+    if (partial) {
+      this.eraseSelection();
+      this.setSelection(null);
+    } else if (!this.remove(transform.surface)) this.clear(transform.surface);
   }
 
   /** One frame as a finished picture, without onion skin. */

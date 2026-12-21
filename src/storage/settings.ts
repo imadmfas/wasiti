@@ -18,7 +18,7 @@ export const LINEAR_PRESSURE: readonly CurvePoint[] = [
 ];
 
 /** Every tool of the bottom bar: the three brush tools plus fill, gradient and selection. */
-export type AppTool = ToolMode | 'fill' | 'gradient' | 'select' | 'text';
+export type AppTool = ToolMode | 'fill' | 'gradient' | 'select' | 'text' | 'move';
 export type GuideKind = 'none' | 'ruler' | 'grid' | 'perspective';
 export type TextAlign = 'right' | 'center' | 'left';
 export type SelectShape = 'rect' | 'ellipse' | 'lasso' | 'wand';
