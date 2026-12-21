@@ -6,7 +6,8 @@ import { defineConfig } from '@playwright/test';
  */
 export default defineConfig({
   testDir: 'e2e',
-  timeout: 90_000,
+  // Software rendering is slow; a real device needs a fraction of this.
+  timeout: 240_000,
   workers: 1,
   reporter: 'list',
   use: {
@@ -14,7 +15,7 @@ export default defineConfig({
     viewport: { width: 800, height: 900 },
     hasTouch: true,
     deviceScaleFactor: 1,
-    channel: process.env.E2E_CHANNEL || undefined,
+    channel: process.env.E2E_CHANNEL || 'chromium',
     launchOptions: {
       args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
     },

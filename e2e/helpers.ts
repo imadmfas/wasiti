@@ -48,8 +48,13 @@ export async function openStudio(page: Page, query: string): Promise<Studio> {
     errors,
     cancels: () => page.evaluate(() => (window as unknown as { __cancels: string[] }).__cancels.splice(0)),
     async drag(points, stepMs = 12) {
+      const [sx, sy] = points[0]!;
+      const [ex, ey] = points[points.length - 1]!;
+      const far = Math.hypot(ex - sx, ey - sy) || 1;
       await touch('touchStart', [points[0]!]);
-      await page.waitForTimeout(30);
+      // Leave the start at once, as a moving finger does. A slow machine could
+      // otherwise spend the long-press time on the first small steps and pick a colour.
+      await touch('touchMove', [[sx + ((ex - sx) * 12) / far, sy + ((ey - sy) * 12) / far]]);
       for (const p of points.slice(1)) {
         await touch('touchMove', [p]);
         await page.waitForTimeout(stepMs);
