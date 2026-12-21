@@ -1,7 +1,7 @@
 # بطاقة «واسطي» في متجر Google Play (مسودة)
 
 - **اسم الحزمة:** com.drimad.wasiti
-- **الإصدار:** 1.0.0 (يُقرأ من `android/app/build.gradle`)، ورمز الإصدار رقم تشغيل بناء المتجر
+- **الإصدار:** 1.0.1 (يُقرأ من `android/app/build.gradle`)، ورمز الإصدار رقم تشغيل بناء المتجر
 - **الفئة المقترحة:** الفن والتصميم (Art & Design)
 - **سياسة الخصوصية:** https://imadmfas.github.io/wasiti/privacy.html
 - **بريد التواصل:** imad982@gmail.com

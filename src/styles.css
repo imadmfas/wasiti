@@ -872,8 +872,9 @@ button {
   border-radius: 5px;
   border: 1px solid var(--border);
   /* Checkerboard shows through transparent areas. */
+  /* Mid greys, so light paint and dark paint both stand out. */
   background:
-    repeating-conic-gradient(#d0d0d0 0% 25%, #ffffff 0% 50%) 0 0 / 10px 10px;
+    repeating-conic-gradient(#8c8c8c 0% 25%, #adadad 0% 50%) 0 0 / 10px 10px;
 }
 .layer-name {
   flex: 1;
@@ -1709,4 +1710,9 @@ button {
 
 .icon-btn.danger {
   color: var(--danger, #e5604f);
+}
+
+.overlay .centre-mark {
+  fill: var(--accent);
+  pointer-events: none;
 }

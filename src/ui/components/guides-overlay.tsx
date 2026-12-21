@@ -23,11 +23,14 @@ type ListKey = 'rulerLine' | 'vanishing' | 'symmetryCenter';
  * move the ruler ends, the vanishing points and the symmetry centre. All
  * geometry stays in document space, so it holds through zoom and rotation.
  */
+/** How far below the symmetry centre its handle sits, in screen pixels. */
+const CENTRE_HANDLE_OFFSET = 56;
+
 export function GuidesOverlay({ view, docWidth, docHeight, handles }: Props): JSX.Element | null {
   const s = settings.value;
   const svgRef = useRef<SVGSVGElement>(null);
   useKeepTouch(svgRef);
-  const dragRef = useRef<{ key: ListKey; index: number } | null>(null);
+  const dragRef = useRef<{ key: ListKey; index: number; dx: number; dy: number } | null>(null);
   const guide = activeGuide(s);
   if (!guide && s.symmetry === 'none') return null;
 
@@ -48,18 +51,19 @@ export function GuidesOverlay({ view, docWidth, docHeight, handles }: Props): JS
     if (clipped) axes.push(clipped);
   }
 
-  const begin = (key: ListKey, index: number) => (e: PointerEvent) => {
+  // `dx`, `dy`: where the handle is drawn relative to the point it moves, in screen pixels.
+  const begin = (key: ListKey, index: number, dx: number, dy: number) => (e: PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
-    dragRef.current = { key, index };
+    dragRef.current = { key, index, dx, dy };
   };
   const move = (e: PointerEvent): void => {
     const drag = dragRef.current;
     const svg = svgRef.current;
     if (!drag || !svg) return;
     const rect = svg.getBoundingClientRect();
-    const p = screenToDoc(view, e.clientX - rect.left, e.clientY - rect.top);
+    const p = screenToDoc(view, e.clientX - rect.left - drag.dx, e.clientY - rect.top - drag.dy);
     const list = [...settings.value[drag.key]];
     list[drag.index * 2] = Math.round(p.x);
     list[drag.index * 2 + 1] = Math.round(p.y);
@@ -69,19 +73,26 @@ export function GuidesOverlay({ view, docWidth, docHeight, handles }: Props): JS
     dragRef.current = null;
   };
 
-  const handle = (key: ListKey, index: number, label: MessageKey, extra = ''): JSX.Element => {
+  const handle = (key: ListKey, index: number, label: MessageKey, extra = '', dx = 0, dy = 0): JSX.Element => {
     const list = s[key];
-    const p: Point = docToScreen(view, list[index * 2]!, list[index * 2 + 1]!);
+    const at: Point = docToScreen(view, list[index * 2]!, list[index * 2 + 1]!);
+    const p: Point = { x: at.x + dx, y: at.y + dy };
     return (
       <g
         key={`${key}${index}`}
         role="button"
         aria-label={t(label)}
-        onPointerDown={begin(key, index)}
+        onPointerDown={begin(key, index, dx, dy)}
         onPointerMove={move}
         onPointerUp={end}
         onPointerCancel={end}
       >
+        {(dx !== 0 || dy !== 0) && (
+          <>
+            <line x1={at.x} y1={at.y} x2={p.x} y2={p.y} class="guide-line symmetry" />
+            <circle cx={at.x} cy={at.y} r={3} class="centre-mark" />
+          </>
+        )}
         <circle cx={p.x} cy={p.y} r={22} class="handle-hit" />
         <circle cx={p.x} cy={p.y} r={8} class={`handle ${extra}`} />
       </g>
@@ -96,7 +107,8 @@ export function GuidesOverlay({ view, docWidth, docHeight, handles }: Props): JS
       {handles &&
         guide?.kind === 'perspective' &&
         guide.points.map((_, i) => handle('vanishing', i, 'assist.handle.vanishing'))}
-      {handles && s.symmetry !== 'none' && handle('symmetryCenter', 0, 'assist.handle.centre', 'rotate')}
+      {/* Set apart from the centre itself: strokes of a symmetric drawing often begin right there. */}
+      {handles && s.symmetry !== 'none' && handle('symmetryCenter', 0, 'assist.handle.centre', 'rotate', 0, CENTRE_HANDLE_OFFSET)}
     </svg>
   );
 }

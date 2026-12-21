@@ -70,6 +70,34 @@ for (const renderer of RENDERERS) {
       expect(studio.errors).toEqual([]);
     });
 
+    test('a stroke may start at the symmetry centre; its handle sits apart and still moves it', async ({ page }) => {
+      const studio = await openStudio(page, renderer.query);
+      await thickBrush(page);
+      await page.click('button[aria-label="مساعدات الرسم"]');
+      await page.click('.sheet [aria-label="التناظر"] >> text="دائري"');
+      await page.click('.sheet button[aria-label="إغلاق"]');
+      const handle = page.locator('.overlay g[aria-label="مركز التناظر"] .handle');
+      const before = (await handle.boundingBox())!;
+      // The centre is straight above the handle.
+      const centre: Point = [before.x + before.width / 2, before.y + before.height / 2 - 56];
+      await studio.drag(line(centre, [centre[0] + 120, centre[1]]));
+      const after = (await handle.boundingBox())!;
+      expect(after.x).toBe(before.x);
+      expect(after.y).toBe(before.y);
+      // Drawn, and repeated round the centre: the opposite side has paint too.
+      expect(isDark(await studio.pixel([centre[0] + 60, centre[1]]))).toBe(true);
+      expect(isDark(await studio.pixel([centre[0] - 60, centre[1]]))).toBe(true);
+
+      // Dragging the handle moves the centre with it.
+      const from: Point = [before.x + before.width / 2, before.y + before.height / 2];
+      await studio.drag(line(from, [from[0] + 80, from[1] + 40]));
+      const moved = (await handle.boundingBox())!;
+      expect(Math.abs(moved.x - before.x - 80)).toBeLessThan(6);
+      expect(Math.abs(moved.y - before.y - 40)).toBeLessThan(6);
+      expect(await studio.cancels()).toEqual([]);
+      expect(studio.errors).toEqual([]);
+    });
+
     test('a ruler end follows the finger', async ({ page }) => {
       const studio = await openStudio(page, renderer.query);
       await page.click('button[aria-label="مساعدات الرسم"]');

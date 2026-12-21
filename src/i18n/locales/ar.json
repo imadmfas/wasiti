@@ -508,7 +508,7 @@
   "assist.symmetry.mirror": "انعكاس داخل كل قطاع",
   "assist.symmetry.centre": "مركز التناظر",
   "assist.symmetry.centre.action": "توسيطه",
-  "assist.symmetry.hint": "اسحب النقطة الملوّنة على اللوحة لتنقل مركز التناظر.",
+  "assist.symmetry.hint": "اسحب النقطة الملوّنة الواقعة تحت المركز لتنقل مركز التناظر. المركز نفسه متروك للرسم.",
   "assist.handle.ruler": "طرف المسطرة",
   "assist.handle.vanishing": "نقطة تلاشٍ",
   "assist.handle.centre": "مركز التناظر",

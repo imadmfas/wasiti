@@ -16,7 +16,8 @@ import type { TileStore } from '../../core/tiles/tile-store';
 import { num, t, type MessageKey } from '../../i18n';
 import { Icon } from '../components/icon';
 
-const THUMB = 32;
+/** Thumbnail pixels per side: twice its size on screen, so it stays smooth on dense displays. */
+const THUMB = 64;
 
 const BLEND_LABELS: Record<BlendMode, MessageKey> = {
   normal: 'blend.normal',
@@ -48,7 +49,8 @@ function Thumb({ store, version }: { store: TileStore | undefined; version: numb
           image.data[i] = c.r * 255;
           image.data[i + 1] = c.g * 255;
           image.data[i + 2] = c.b * 255;
-          image.data[i + 3] = c.a * 255;
+          // Averaging thins fine lines out; lift faint coverage so text and line work stay visible.
+          image.data[i + 3] = Math.min(1, c.a * 2.5) * 255;
         }
       }
     }
