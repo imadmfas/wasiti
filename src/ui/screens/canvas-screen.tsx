@@ -48,6 +48,7 @@ import { BrushEditor } from '../panels/brush-editor';
 import { BrushPanel } from '../panels/brush-panel';
 import { ColorPanel } from '../panels/color-panel';
 import { FilePanel } from '../panels/file-panel';
+import { AdjustPanel } from '../panels/adjust-panel';
 import { LayersPanel } from '../panels/layers-panel';
 import { SettingsPanel } from '../panels/settings-panel';
 import { ResizeDialog } from '../panels/resize-dialog';
@@ -95,7 +96,7 @@ const SHAPE_TOAST: Record<Shape['kind'], MessageKey> = {
 
 const isBrushTool = (tool: AppTool): tool is ToolMode => tool === 'paint' || tool === 'erase' || tool === 'smudge';
 
-type Panel = 'settings' | 'brushes' | 'brushEdit' | 'color' | 'clear' | 'assist' | 'file' | 'animation' | 'resize' | null;
+type Panel = 'settings' | 'brushes' | 'brushEdit' | 'color' | 'clear' | 'assist' | 'file' | 'animation' | 'resize' | 'adjust' | null;
 
 /** Shape being dragged out on the canvas, in document coordinates. */
 type DragShape =
@@ -1114,8 +1115,18 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
           onClose={() => setShowLayers(false)}
           onToast={showToast}
           onClear={() => setPanel('clear')}
+          onAdjust={() => {
+            void painter.beginAdjust().then((result) => {
+              if (result === 'ok') {
+                setShowLayers(false);
+                setPanel('adjust');
+              } else if (result === 'empty') showToast('toast.transformEmpty');
+              else reportBlock({ ok: false, reason: result });
+            });
+          }}
         />
       )}
+      {panel === 'adjust' && painter && <AdjustPanel painter={painter} onClose={() => setPanel(null)} />}
 
       {uiHidden && (
         <button

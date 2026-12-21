@@ -6,6 +6,7 @@ import { combine, feather, invert, type CombineMode } from '../core/selection/ma
 import { quadBounds, rectQuad, type Quad } from '../core/transform/homography';
 import type { Point } from '../core/view/viewport';
 import { whiteToAlpha } from '../core/color/white';
+import { adjustColors, blurPixels, blurReach, isNeutral, keepInside, type Adjustment } from '../core/filters/adjust';
 import { currentFrame, frameIndices, frameView } from '../core/document/animation';
 import { compositePlan, type CompositeOp } from '../core/document/composite';
 import { layerBudget, type LayerBudget } from '../core/document/limits';
@@ -131,6 +132,14 @@ export class Painter {
   private transform: (TransformState & { surface: string }) | null = null;
   /** Counts flood fills in flight; strokes wait so they cannot race the fill's result. */
   private working = 0;
+  /** A colour adjustment being tried out: the layer's own tiles, and what is on show instead. */
+  private adjusting: {
+    surface: string;
+    originals: Map<number, Uint8Array>;
+    shown: Map<number, Uint8Array | null>;
+    /** Pixel-exact box round the layer's paint. */
+    paint: { x: number; y: number; w: number; h: number };
+  } | null = null;
   /** Tiles changed since the last `takeChanges`, by surface. */
   private readonly dirty = new Map<string, Set<number>>();
   private docDirty = false;
@@ -465,6 +474,127 @@ export class Painter {
   }
 
   /**
+   * Starts trying out a colour adjustment or blur on the active layer.
+   * Nothing is kept until `commitAdjust`; painting waits meanwhile.
+   */
+  async beginAdjust(): Promise<'ok' | 'empty' | 'locked' | 'hidden' | 'group' | 'busy'> {
+    if (this.transform || this.adjusting || this.restoring > 0 || this.working > 0) return 'busy';
+    const block = paintBlock(this.doc, this.doc.activeId);
+    if (block) return block;
+    this.working++;
+    await this.idle;
+    const surface = activeLayer(this.doc)!.id;
+    const originals = new Map<number, Uint8Array>();
+    for (const [index, ref] of this.stores.get(surface)?.entries() ?? []) {
+      if (ref.rawNow) originals.set(index, ref.rawNow);
+    }
+    const paint = this.stores.get(surface)?.contentBounds();
+    if (originals.size === 0 || !paint) {
+      this.working--;
+      return 'empty';
+    }
+    this.adjusting = { surface, originals, shown: new Map(), paint };
+    return 'ok';
+  }
+
+  /** Shows the layer as it would look with the adjustment; within the selection when there is one. */
+  previewAdjust(adjustment: Adjustment, blurRadius: number): void {
+    const job = this.adjusting;
+    const store = job && this.stores.get(job.surface);
+    if (!job || !store) return;
+    const { grid } = this;
+    const premultiplied = store.premultiplied;
+    const next = new Map<number, Uint8Array | null>();
+    const radius = Math.max(0, Math.round(blurRadius));
+    if (radius > 0) {
+      // Blur needs neighbours across tile borders: work on one block that
+      // holds the paint plus the distance the blur can spread it.
+      const reach = blurReach(radius);
+      const paint = job.paint;
+      const x0 = Math.max(0, paint.x - reach);
+      const y0 = Math.max(0, paint.y - reach);
+      const x1 = Math.min(grid.width, paint.x + paint.w + reach);
+      const y1 = Math.min(grid.height, paint.y + paint.h + reach);
+      const w = x1 - x0;
+      const h = y1 - y0;
+      const block = new Uint8Array(w * h * 4);
+      const tiles = new Set<number>();
+      grid.addTilesInBox(x0, y0, x1 - 1, y1 - 1, tiles);
+      const each = (index: number, row: (blockAt: number, tileAt: number, bytes: number) => void): void => {
+        const r = grid.rect(index);
+        const cx0 = Math.max(r.x, x0);
+        const cx1 = Math.min(r.x + r.w, x1);
+        for (let y = Math.max(r.y, y0); y < Math.min(r.y + r.h, y1); y++) {
+          row(((y - y0) * w + (cx0 - x0)) * 4, ((y - r.y) * r.w + (cx0 - r.x)) * 4, (cx1 - cx0) * 4);
+        }
+      };
+      for (const [index, raw] of job.originals) each(index, (b, t, n) => block.set(raw.subarray(t, t + n), b));
+      blurPixels(block, w, h, premultiplied, radius);
+      if (!isNeutral(adjustment)) adjustColors(block, block, premultiplied, adjustment);
+      for (const index of tiles) {
+        const r = grid.rect(index);
+        // Parts of an edge tile outside the block keep what they had.
+        const pixels = job.originals.get(index)?.slice() ?? new Uint8Array(r.w * r.h * 4);
+        each(index, (b, t, n) => pixels.set(block.subarray(b, b + n), t));
+        next.set(index, pixels);
+      }
+    } else {
+      for (const [index, raw] of job.originals) {
+        const pixels = new Uint8Array(raw.length);
+        adjustColors(raw, pixels, premultiplied, adjustment);
+        next.set(index, pixels);
+      }
+    }
+    const selection = this.selection;
+    for (const [index, pixels] of next) {
+      if (!pixels) continue;
+      if (selection) {
+        const r = grid.rect(index);
+        const mask = new Uint8Array(r.w * r.h);
+        for (let y = 0; y < r.h; y++) mask.set(selection.subarray((r.y + y) * grid.width + r.x, (r.y + y) * grid.width + r.x + r.w), y * r.w);
+        keepInside(pixels, job.originals.get(index) ?? null, mask);
+      }
+      if (isBlank(pixels)) next.set(index, null);
+    }
+    // Tiles the last preview touched and this one does not go back to the original.
+    for (const index of job.shown.keys()) if (!next.has(index)) next.set(index, job.originals.get(index) ?? null);
+    for (const [index, pixels] of next) this.renderer.writeTile(job.surface, index, pixels);
+    job.shown = next;
+    this.options.onRepaint();
+  }
+
+  /** Keeps the adjustment on show as one undo step. */
+  commitAdjust(): void {
+    const job = this.adjusting;
+    const store = job && this.stores.get(job.surface);
+    if (!job || !store) return;
+    this.adjusting = null;
+    this.working--;
+    const changes: TileChange[] = [];
+    for (const [index, pixels] of job.shown) {
+      const before = store.get(index);
+      if (pixels === (job.originals.get(index) ?? null)) continue;
+      const after = pixels ? new TileRef(pixels) : null;
+      store.set(index, after);
+      changes.push({ surface: job.surface, index, before, after });
+    }
+    if (changes.length === 0) return this.publish();
+    this.touch(job.surface);
+    this.enqueue(() => this.history.push({ changes }));
+  }
+
+  /** Puts the layer back as it was. */
+  cancelAdjust(): void {
+    const job = this.adjusting;
+    if (!job) return;
+    this.adjusting = null;
+    this.working--;
+    for (const index of job.shown.keys()) this.renderer.writeTile(job.surface, index, job.originals.get(index) ?? null);
+    this.options.onRepaint();
+    this.publish();
+  }
+
+  /**
    * Removes what is being transformed: the selected part of the layer, or
    * the whole layer when nothing is selected (the last layer is emptied
    * rather than removed).
@@ -601,8 +731,8 @@ export class Painter {
   }
 
   private step(direction: 'undo' | 'redo'): void {
-    // History cannot move while pixels are lifted out of a layer.
-    if (this.transform) return;
+    // History cannot move while pixels are lifted out of a layer or an adjustment is being tried.
+    if (this.transform || this.adjusting) return;
     this.restoring++;
     this.enqueue(async () => {
       try {

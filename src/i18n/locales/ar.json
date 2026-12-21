@@ -625,5 +625,15 @@
   "settings.showPerf.hint": "يُظهر فوق اللوحة نوع المحرك وحجم اللوحة وعدد الإطارات في الثانية وأبطأ إطار. يفيد عند الإبلاغ عن بطء.",
   "perf.readout": "{renderer} · {size} · {fps} إطار/ث · أبطأ إطار {worst} مث",
   "perf.webgl2": "WebGL2",
-  "perf.canvas2d": "الوضع المحدود"
+  "perf.canvas2d": "الوضع المحدود",
+  "layers.adjust": "تعديل الألوان والتمويه",
+  "adjust.title": "تعديل الألوان والتمويه",
+  "adjust.brightness": "السطوع",
+  "adjust.contrast": "التباين",
+  "adjust.saturation": "التشبّع",
+  "adjust.hue": "الصبغة",
+  "adjust.blur": "التمويه",
+  "adjust.value": "{value}",
+  "adjust.degrees": "{value}°",
+  "adjust.reset": "تصفير"
 }
