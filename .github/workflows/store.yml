@@ -1,0 +1,97 @@
+name: Build signed store release
+
+# Runs only when asked for: from the Actions tab, or by pushing to play-store-release.
+on:
+  push:
+    branches: [play-store-release]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: store
+  cancel-in-progress: false
+
+jobs:
+  aab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx cap sync android
+
+      # The upload key is made once, here, and kept in the repository only in
+      # encrypted form. Its password is the KEYSTORE_PASSWORD secret.
+      - name: Prepare the upload key
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::أضف السر KEYSTORE_PASSWORD من Settings ← Secrets and variables ← Actions، ثم أعد التشغيل."
+            exit 1
+          fi
+          if [ "${#KEYSTORE_PASSWORD}" -lt 20 ]; then
+            echo "::error::كلمة المرور أقصر من 20 حرفًا. المستودع علني والمفتاح المشفّر محفوظ فيه، فاستعمل كلمة طويلة عشوائية."
+            exit 1
+          fi
+          ENC=android/app/wasiti.jks.enc
+          if [ ! -f "$ENC" ]; then
+            echo "No key yet: making a new upload key once and storing it encrypted."
+            keytool -genkeypair -v -keystore android/app/wasiti.jks -alias wasiti \
+              -keyalg RSA -keysize 4096 -validity 36500 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+              -dname "CN=Imad Mohammed Farhan Aldulaimi, O=Wasiti, L=Fallujah, C=IQ"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in android/app/wasiti.jks -out "$ENC" -pass env:KEYSTORE_PASSWORD
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$ENC"
+            git commit -m "Add the encrypted Wasiti upload key [skip ci]"
+            git push
+          else
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "$ENC" -out android/app/wasiti.jks -pass env:KEYSTORE_PASSWORD
+          fi
+          printf 'storeFile=wasiti.jks\nstorePassword=%s\nkeyAlias=wasiti\nkeyPassword=%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > android/keystore.properties
+          echo "Upload key fingerprints:"
+          keytool -list -v -keystore android/app/wasiti.jks -storepass "$KEYSTORE_PASSWORD" | grep -E "SHA1|SHA256"
+
+      - name: Build signed AAB and APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease assembleRelease --no-daemon -PversionCode=${{ github.run_number }}
+          VERSION=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
+          mkdir -p ../release
+          cp app/build/outputs/bundle/release/app-release.aab "../release/Wasiti-$VERSION-${{ github.run_number }}.aab"
+          cp app/build/outputs/apk/release/app-release.apk "../release/Wasiti-$VERSION-${{ github.run_number }}.apk"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Remove the unencrypted key
+        if: always()
+        run: rm -f android/app/wasiti.jks android/keystore.properties
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wasiti-${{ env.VERSION }}-${{ github.run_number }}
+          path: release/*
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}-${{ github.run_number }}
+          name: واسطي ${{ env.VERSION }} (بناء ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          body: |
+            ملف AAB للرفع إلى متجر Google Play، وملف APK للتثبيت المباشر على أندرويد.
+          files: release/*
+          make_latest: true

@@ -6,3 +6,7 @@ dev-dist
 
 test-results/
 playwright-report/
+
+# Signing material: only the encrypted upload key (*.jks.enc) is kept.
+android/keystore.properties
+*.jks

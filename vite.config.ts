@@ -11,7 +11,8 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['fonts/*.woff2', 'icons/*'],
-      workbox: { globPatterns: ['**/*.{js,css,html,woff2,svg,png}'] },
+      // The privacy page is its own document: the app shell must not be served in its place.
+      workbox: { globPatterns: ['**/*.{js,css,html,woff2,svg,png}'], navigateFallbackDenylist: [/privacy\.html$/] },
       manifest: {
         name: 'واسطي | WASITI',
         short_name: 'واسطي',
