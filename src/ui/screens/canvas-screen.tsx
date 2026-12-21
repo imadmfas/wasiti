@@ -172,10 +172,19 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   const supportsDistortRef = useRef(true);
 
   const flipRef = useRef<() => void>(() => undefined);
+  /** Move tool: touching another element adds it to those held instead of replacing them. */
+  const [gathering, setGathering] = useState(false);
+  const gatheringRef = useRef(false);
+  gatheringRef.current = gathering;
   const [rendererKind, setRendererKind] = useState<'webgl2' | 'canvas2d'>('webgl2');
   const [perf, setPerf] = useState<{ fps: number; worst: number } | null>(null);
   const [view, setViewState] = useState<ViewTransform>(viewRef.current);
   const [painterState, setPainterState] = useState<PainterState | null>(null);
+  const holding = painterState?.transform != null;
+  // Gathering ends with the hold it belongs to.
+  useEffect(() => {
+    if (!holding) setGathering(false);
+  }, [holding]);
   const [showLayers, setShowLayers] = useState(false);
   const [uiHidden, setUiHidden] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
@@ -491,20 +500,32 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       busyRef.current = true;
       const token = ++grabToken;
       void (async () => {
-        if (stateRef.current?.transform) painter.commitTransform();
+        // What is held now, lifted layer first, in case this press adds to it.
+        const before = stateRef.current;
+        const held = before?.transform && !before.hasSelection ? [before.doc.activeId, ...before.transform.companions] : [];
+        if (before?.transform) painter.commitTransform();
         await painter.idle;
         // A newer press takes over if one began while pending work finished.
         if (grabToken !== token) return;
         const hit = painter.elementAt(point);
+        const gather = gatheringRef.current && held.length > 0;
         if (!hit || hit.locked) {
-          painter.deselect();
           showToast(hit ? 'toast.elementLocked' : 'toast.nothingHere');
+          // While gathering, a miss keeps hold of what was held.
+          if (gather) {
+            painter.selectNode(held[0]!);
+            if (painter.beginTransform(held.slice(1)) === 'ok') setTransformMode('free');
+          } else painter.deselect();
           return;
         }
-        const id = hit.id;
+        const together = gather ? [...held.filter((h) => h !== hit.id), hit.id] : [hit.id];
+        if (together.length > Painter.MAX_HELD) {
+          together.length = Painter.MAX_HELD;
+          showToast('toast.gatherLimit');
+        }
         painter.deselect();
-        painter.selectNode(id);
-        if (painter.beginTransform() !== 'ok') return;
+        painter.selectNode(together[0]!);
+        if (painter.beginTransform(together.slice(1)) !== 'ok') return;
         setTransformMode('free');
         const quad = painter.state.transform?.quad;
         // Still pressed: the element follows the pointer. A quick tap only takes hold of it.
@@ -1127,6 +1148,8 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
               onMode={setTransformMode}
               onToast={showToast}
               onCopy={() => void copyObject()}
+              gathering={gathering}
+              onGather={setGathering}
             />
           )}
           {painter && painterState && !transform && (

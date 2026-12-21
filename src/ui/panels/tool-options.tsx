@@ -260,13 +260,19 @@ interface TransformProps {
   onToast: (key: MessageKey) => void;
   /** Leaves the element where it is and continues with a copy of it. */
   onCopy: () => void;
+  /** While on, touching another element holds it together with those already held. */
+  gathering: boolean;
+  onGather: (on: boolean) => void;
 }
 
 /** Controls shown while part of a layer is lifted for repositioning. */
-export function TransformBar({ state, painter, mode, canDistort, onMode, onToast, onCopy }: TransformProps): JSX.Element | null {
+export function TransformBar({ state, painter, mode, canDistort, onMode, onToast, onCopy, gathering, onGather }: TransformProps): JSX.Element | null {
   const transform = state.transform;
   if (!transform) return null;
   const more = transformMore.value;
+  // Copying, locking and deleting act on one element; they wait while several are held.
+  const several = transform.companions.length > 0;
+  const whole = !state.hasSelection;
   return (
     <div class="tool-options" role="toolbar" aria-label={t('tool.transform')}>
       <button
@@ -309,23 +315,48 @@ export function TransformBar({ state, painter, mode, canDistort, onMode, onToast
           </button>
         </>
       )}
-      <button class="btn" onClick={onCopy}>
-        {t('move.copy')}
-      </button>
-      <button
-        class="icon-btn"
-        aria-label={t('move.lock')}
-        title={t('move.lock')}
-        onClick={() => {
-          painter.lockTransformed();
-          onToast('toast.elementLockedNow');
-        }}
-      >
-        <Icon name="lock" />
-      </button>
-      <button class="btn danger" onClick={() => painter.deleteTransformed()}>
-        {t('move.delete')}
-      </button>
+      {whole && (
+        <button
+          class="icon-btn"
+          aria-pressed={gathering}
+          aria-label={t('move.gather')}
+          title={t('move.gather')}
+          onClick={() => {
+            onGather(!gathering);
+            if (!gathering) onToast('toast.gatherOn');
+          }}
+        >
+          <Icon name="plus" />
+        </button>
+      )}
+      {several && (
+        <span class="held-count" role="status">
+          {t('move.held', { count: transform.companions.length + 1 })}
+        </span>
+      )}
+      {!several && (
+        <button class="icon-btn" aria-label={t('move.copy')} title={t('move.copy')} onClick={onCopy}>
+          <Icon name="copy" />
+        </button>
+      )}
+      {!several && (
+        <>
+          <button
+            class="icon-btn"
+            aria-label={t('move.lock')}
+            title={t('move.lock')}
+            onClick={() => {
+              painter.lockTransformed();
+              onToast('toast.elementLockedNow');
+            }}
+          >
+            <Icon name="lock" />
+          </button>
+          <button class="icon-btn danger" aria-label={t('move.delete')} title={t('move.delete')} onClick={() => painter.deleteTransformed()}>
+            <Icon name="trash" />
+          </button>
+        </>
+      )}
       <button class="icon-btn" aria-label={t('transform.cancel')} title={t('transform.cancel')} onClick={() => painter.cancelTransform()}>
         <Icon name="close" />
       </button>

@@ -93,6 +93,8 @@ export class WebGL2Renderer implements Renderer {
   /** Copy of the lifted pixels while they are being repositioned. */
   private floatSource: Target | null = null;
   private floatActive = false;
+  /** Other layers moved along with the float: what each looks like for now. */
+  private readonly companions = new Map<string, Target>();
   private finalKey = '';
   /** Bumped whenever any surface's pixels change. */
   private contentRevision = 0;
@@ -485,14 +487,37 @@ export class WebGL2Renderer implements Renderer {
 
   setFloat(source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
     if (!this.floatActive || !this.floatSource) return;
+    this.drawMoved(this.stroke, this.floatSource.texture, source, quad);
+  }
+
+  setCompanion(surface: string, source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
+    const layer = this.surfaces.get(surface);
+    if (!this.floatActive || !layer) return;
+    let moved = this.companions.get(surface);
+    if (!moved) this.companions.set(surface, (moved = this.createTarget()));
+    this.drawMoved(moved, layer.texture, source, quad);
+  }
+
+  private dropCompanions(): void {
+    for (const target of this.companions.values()) {
+      this.gl.deleteTexture(target.texture);
+      this.gl.deleteFramebuffer(target.framebuffer);
+    }
+    this.companions.clear();
+  }
+
+  /** Clears `into` and draws the part of `texture` inside `source` onto `quad`. */
+  private drawMoved(into: Target, texture: WebGLTexture, source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
     const inverse = invert3(squareToQuad(quad));
-    this.clearTarget(this.stroke);
+    this.clearTarget(into);
     if (!inverse) return;
     const gl = this.gl;
     const p = this.floatProgram;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, into.framebuffer);
+    gl.viewport(0, 0, this.docWidth, this.docHeight);
     gl.useProgram(p);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.floatSource.texture);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.uniform1i(gl.getUniformLocation(p, 'u_float'), 0);
     const m = inverse;
     // GLSL matrices are column-major; ours are row-major.
@@ -502,12 +527,19 @@ export class WebGL2Renderer implements Renderer {
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   commitFloat(): void {
     if (!this.floatActive) return;
     this.floatActive = false;
     this.strokeActive = false;
+    for (const [surface, moved] of this.companions) {
+      const layer = this.surfaces.get(surface);
+      if (layer) this.copy(moved, layer);
+    }
+    this.dropCompanions();
+    this.contentRevision++;
     const target = this.surfaces.get(this.style.target);
     if (!target) return;
     const gl = this.gl;
@@ -531,6 +563,7 @@ export class WebGL2Renderer implements Renderer {
   cancelFloat(): void {
     this.floatActive = false;
     this.strokeActive = false;
+    this.dropCompanions();
   }
 
   cancelStroke(): void {
@@ -734,7 +767,7 @@ export class WebGL2Renderer implements Renderer {
         back = into;
         continue;
       }
-      const source = this.surfaces.get(op.surface);
+      const source = this.companions.get(op.surface) ?? this.surfaces.get(op.surface);
       if (!source) continue;
       const live = withStroke && this.strokeActive;
       const strokeTarget = !live ? 0 : op.surface === this.style.target ? 1 : op.mask === this.style.target ? 2 : 0;
@@ -743,7 +776,7 @@ export class WebGL2Renderer implements Renderer {
         opacity: op.opacity,
         blend: op.blend,
         mask: op.mask ? (this.surfaces.get(op.mask)?.texture ?? null) : null,
-        clip: op.clip ? (this.surfaces.get(op.clip.surface)?.texture ?? null) : null,
+        clip: op.clip ? ((this.companions.get(op.clip.surface) ?? this.surfaces.get(op.clip.surface))?.texture ?? null) : null,
         clipMask: op.clip?.mask ? (this.surfaces.get(op.clip.mask)?.texture ?? null) : null,
         strokeTarget,
       });
@@ -802,7 +835,8 @@ export class WebGL2Renderer implements Renderer {
     const step = this.strokeStep(ops);
     let start: Target | null = null;
     let from = 0;
-    if (step > 0) {
+    // Layers moved along with a float may lie anywhere in the stack, so nothing below is settled.
+    if (step > 0 && this.companions.size === 0) {
       const belowKey = `${key}:${step}`;
       if (this.belowKey !== belowKey || !this.belowCache) {
         const below = this.runOps(ops, 0, step, null, false);

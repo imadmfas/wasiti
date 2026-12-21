@@ -76,6 +76,8 @@ export class Canvas2DRenderer implements Renderer {
   /** Copy of the lifted pixels while they are being repositioned. */
   private floatSource: Surface | null = null;
   private floatActive = false;
+  /** Other layers moved along with the float: what each looks like for now. */
+  private readonly companions = new Map<string, Surface>();
   private pictureKey = '';
   private contentRevision = 0;
   /** Shape coverage as an opaque-white image with alpha. */
@@ -326,7 +328,25 @@ export class Canvas2DRenderer implements Renderer {
 
   setFloat(source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
     if (!this.floatActive || !this.floatSource) return;
-    const ctx = this.stroke.ctx;
+    this.drawMoved(this.stroke.ctx, this.floatSource.canvas, source, quad);
+  }
+
+  setCompanion(surface: string, source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
+    const layer = this.surfaces.get(surface);
+    if (!this.floatActive || !layer) return;
+    let moved = this.companions.get(surface);
+    if (!moved) this.companions.set(surface, (moved = makeSurface(this.docWidth, this.docHeight)));
+    this.drawMoved(moved.ctx, layer.canvas, source, quad);
+  }
+
+  private dropCompanions(): void {
+    // Zero-sized canvases give their memory back at once.
+    for (const moved of this.companions.values()) moved.canvas.width = moved.canvas.height = 0;
+    this.companions.clear();
+  }
+
+  /** Clears `ctx` and draws the part of `image` inside `source` onto `quad`. */
+  private drawMoved(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, source: { x: number; y: number; w: number; h: number }, quad: Quad): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.docWidth, this.docHeight);
     // Affine map of the source rectangle onto the quad's first three corners.
@@ -336,7 +356,7 @@ export class Canvas2DRenderer implements Renderer {
       (p3.x - p0.x) / source.h, (p3.y - p0.y) / source.h,
       p0.x, p0.y,
     );
-    ctx.drawImage(this.floatSource.canvas, source.x, source.y, source.w, source.h, 0, 0, source.w, source.h);
+    ctx.drawImage(image, source.x, source.y, source.w, source.h, 0, 0, source.w, source.h);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
@@ -344,6 +364,15 @@ export class Canvas2DRenderer implements Renderer {
     if (!this.floatActive) return;
     const target = this.surfaces.get(this.style.target);
     if (target) this.applyStroke(target.ctx, false);
+    for (const [surface, moved] of this.companions) {
+      const layer = this.surfaces.get(surface);
+      if (!layer) continue;
+      layer.ctx.globalCompositeOperation = 'copy';
+      layer.ctx.globalAlpha = 1;
+      layer.ctx.drawImage(moved.canvas, 0, 0);
+      layer.ctx.globalCompositeOperation = 'source-over';
+    }
+    this.dropCompanions();
     this.floatActive = false;
     this.strokeActive = false;
     this.contentRevision++;
@@ -352,6 +381,7 @@ export class Canvas2DRenderer implements Renderer {
   cancelFloat(): void {
     this.floatActive = false;
     this.strokeActive = false;
+    this.dropCompanions();
   }
 
   private whole(canvas: Surface): Uint8Array {
@@ -452,7 +482,7 @@ export class Canvas2DRenderer implements Renderer {
         out.ctx.drawImage(group.canvas, 0, 0);
         continue;
       }
-      const source = this.surfaces.get(op.surface);
+      const source = this.companions.get(op.surface) ?? this.surfaces.get(op.surface);
       if (!source) continue;
       s.globalCompositeOperation = 'copy';
       s.globalAlpha = 1;
@@ -465,7 +495,7 @@ export class Canvas2DRenderer implements Renderer {
         s.drawImage(mask, 0, 0);
       }
       if (op.clip) {
-        const base = this.surfaces.get(op.clip.surface);
+        const base = this.companions.get(op.clip.surface) ?? this.surfaces.get(op.clip.surface);
         if (base) {
           s.globalCompositeOperation = 'destination-in';
           s.drawImage(base.canvas, 0, 0);

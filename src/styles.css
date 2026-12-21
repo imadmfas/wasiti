@@ -1622,10 +1622,14 @@ button {
 }
 
 /* On a phone the element bar holds six controls; tighter spacing keeps it to one row. */
-@media (max-width: 400px) {
+@media (max-width: 440px) {
   .tool-options {
     gap: 6px 4px;
     padding: 6px;
+  }
+  .tool-options .icon-btn {
+    width: 40px;
+    min-width: 0;
   }
 }
 
@@ -1694,4 +1698,15 @@ button {
     width: 41px;
     min-width: 0;
   }
+}
+
+.held-count {
+  padding-inline: 6px;
+  color: var(--text-dim);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.icon-btn.danger {
+  color: var(--danger, #e5604f);
 }

@@ -105,6 +105,12 @@ export interface Renderer {
   beginFloat(surface: string): void;
   /** Draws the lifted copy's `source` rectangle (document pixels) into `quad`. */
   setFloat(source: { x: number; y: number; w: number; h: number }, quad: Quad): void;
+  /**
+   * While a float is open, shows another whole layer moved the same way:
+   * its pixels in `source` drawn onto `quad`. The layer itself changes only
+   * at `commitFloat`; `cancelFloat` drops the move.
+   */
+  setCompanion(surface: string, source: { x: number; y: number; w: number; h: number }, quad: Quad): void;
   commitFloat(): void;
   cancelFloat(): void;
 

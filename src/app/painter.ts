@@ -72,6 +72,8 @@ export interface TransformState {
   /** Rectangle the lifted pixels came from, document pixels. */
   source: { x: number; y: number; w: number; h: number };
   quad: Quad;
+  /** Other layers held together with the lifted one; they move as it does. */
+  companions: readonly string[];
 }
 
 /** What flood-based tools look at: the visible picture or the active layer alone. */
@@ -132,6 +134,8 @@ export class Painter {
   private patchStart: DocState | null = null;
   private selection: Uint8Array | null = null;
   private transform: (TransformState & { surface: string }) | null = null;
+  /** Most layers that can be held together: each needs a canvas-sized buffer while held. */
+  static readonly MAX_HELD = 6;
   /** Counts flood fills in flight; strokes wait so they cannot race the fill's result. */
   private working = 0;
   /** A colour adjustment being tried out: the layer's own tiles, and what is on show instead. */
@@ -239,7 +243,7 @@ export class Painter {
       budget: this.budget,
       pixelVersions: { ...this.pixelVersions },
       hasSelection: this.selection !== null,
-      transform: this.transform && { source: this.transform.source, quad: this.transform.quad },
+      transform: this.transform && { source: this.transform.source, quad: this.transform.quad, companions: this.transform.companions },
     };
   }
 
@@ -1226,7 +1230,7 @@ export class Painter {
    * Lifts the selected part of the active layer (all of it when nothing is
    * selected) for repositioning. Returns why it could not, if so.
    */
-  beginTransform(): 'ok' | 'empty' | 'locked' | 'hidden' | 'group' | 'busy' {
+  beginTransform(together: readonly string[] = []): 'ok' | 'empty' | 'locked' | 'hidden' | 'group' | 'busy' {
     if (this.transform || this.restoring > 0 || this.working > 0) return 'busy';
     const block = paintBlock(this.doc, this.doc.activeId);
     if (block) return block;
@@ -1244,9 +1248,27 @@ export class Painter {
       if (x1 <= x0 || y1 <= y0) return 'empty';
       source = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
     }
+    // Whole layers held along with this one: usable, painted, and not the same layer twice.
+    const companions: string[] = [];
+    if (!this.selection) {
+      for (const id of together) {
+        if (companions.length >= Painter.MAX_HELD - 1) break;
+        const other = locate(this.doc, id)?.node;
+        const paint = this.stores.get(id)?.contentBounds();
+        if (id === layer.id || companions.includes(id) || other?.kind !== 'layer' || paintBlock(this.doc, id) || !paint) continue;
+        companions.push(id);
+        // One frame round everything held.
+        const x0 = Math.min(source.x, paint.x);
+        const y0 = Math.min(source.y, paint.y);
+        const x1 = Math.max(source.x + source.w, paint.x + paint.w);
+        const y1 = Math.max(source.y + source.h, paint.y + paint.h);
+        source = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      }
+    }
     this.renderer.beginFloat(layer.id);
-    this.transform = { surface: layer.id, source, quad: rectQuad(source.x, source.y, source.w, source.h) };
-    this.renderer.setFloat(source, this.transform.quad);
+    this.transform = { surface: layer.id, source, quad: rectQuad(source.x, source.y, source.w, source.h), companions };
+    this.floatDirty = true;
+    this.flushFloat();
     this.publish();
     this.options.onRepaint();
     return 'ok';
@@ -1263,7 +1285,10 @@ export class Painter {
   private flushFloat(): void {
     if (!this.floatDirty) return;
     this.floatDirty = false;
-    if (this.transform) this.renderer.setFloat(this.transform.source, this.transform.quad);
+    const held = this.transform;
+    if (!held) return;
+    this.renderer.setFloat(held.source, held.quad);
+    for (const surface of held.companions) this.renderer.setCompanion(surface, held.source, held.quad);
   }
 
   cancelTransform(): void {
@@ -1284,25 +1309,34 @@ export class Painter {
     this.flushFloat();
     this.renderer.commitFloat();
     this.transform = null;
-    // Where the pixels were, and where they are now.
-    const touched = new Set<number>();
-    for (const [index] of this.stores.get(transform.surface)?.entries() ?? []) touched.add(index);
+    // Where the pixels were, and where they are now, for every layer that moved.
     const box = quadBounds(transform.quad);
-    this.grid.addTilesInBox(box.x0 - 1, box.y0 - 1, box.x1 + 1, box.y1 + 1, touched);
+    const moved = [transform.surface, ...transform.companions];
+    const reads = moved.map((surface) => {
+      const touched = new Set<number>();
+      for (const [index] of this.stores.get(surface)?.entries() ?? []) touched.add(index);
+      this.grid.addTilesInBox(box.x0 - 1, box.y0 - 1, box.x1 + 1, box.y1 + 1, touched);
+      return { surface, pending: this.read(surface, touched) };
+    });
     // The selection described the old position; it no longer applies.
     this.selection = null;
     this.renderer.setSelection(null);
     this.publish();
     this.options.onRepaint();
     // A text layer's block moves with its pixels; a bend ends its editability.
-    const layer = locate(this.doc, transform.surface)?.node;
-    if (layer?.kind === 'layer' && layer.text) {
-      const docBefore = this.doc;
-      const docAfter = setLayerText(this.doc, layer.id, movedText(layer.text, transform.source, transform.quad));
-      this.setDoc(docAfter);
-      return this.commitStroke(transform.surface, touched, { docBefore, docAfter });
+    const docBefore = this.doc;
+    let docAfter = docBefore;
+    for (const surface of moved) {
+      const layer = locate(docAfter, surface)?.node;
+      if (layer?.kind === 'layer' && layer.text) docAfter = setLayerText(docAfter, layer.id, movedText(layer.text, transform.source, transform.quad));
     }
-    this.commitStroke(transform.surface, touched);
+    if (docAfter !== docBefore) this.setDoc(docAfter);
+    // One undo step for the whole move.
+    this.enqueue(async () => {
+      const changes: TileChange[] = [];
+      for (const { surface, pending } of reads) changes.push(...(await this.capture(surface, pending)));
+      this.history.push(docAfter !== docBefore ? { changes, docBefore, docAfter } : { changes });
+    });
   }
 
   /** Recreates every surface from the CPU copy after the renderer lost its context. */

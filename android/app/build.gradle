@@ -15,7 +15,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         // The build server passes its run number so every test build is newer than the last.
         versionCode((project.findProperty('versionCode') ?: '1') as Integer)
-        versionName "0.16.0"
+        versionName "0.17.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
