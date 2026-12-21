@@ -832,6 +832,7 @@ export class WebGL2Renderer implements Renderer {
     gl.uniform2f(gl.getUniformLocation(p, 'u_docSize'), this.docWidth, this.docHeight);
     gl.uniform2f(gl.getUniformLocation(p, 'u_viewSize'), this.cssWidth, this.cssHeight);
     gl.uniform2f(gl.getUniformLocation(p, 'u_translate'), view.tx, view.ty);
+    gl.uniform1f(gl.getUniformLocation(p, 'u_mirror'), view.flipped ? -1 : 1);
     gl.uniform2f(
       gl.getUniformLocation(p, 'u_rotScale'),
       Math.cos(view.rotation) * view.scale,

@@ -112,12 +112,14 @@ export class BrushStroke {
     const free = screenToDoc(this.view, raw.x, raw.y);
     const p = this.settings.snap ? this.settings.snap(free) : free;
     const tilt = tiltFromEvent(raw.tiltX, raw.tiltY, raw.altitudeAngle, raw.azimuthAngle);
+    // The pen's lean as it falls on the document: turn back the view's rotation, then its mirror.
+    const lean = tilt.azimuth - this.view.rotation;
     return {
       x: p.x,
       y: p.y,
       pressure: resolvePressure(raw.pressure, raw.pointerType, this.settings.pressure),
       tilt: tilt.magnitude,
-      azimuth: tilt.azimuth - this.view.rotation,
+      azimuth: this.view.flipped ? Math.PI - lean : lean,
       velocity: this.velocity,
       direction: 0,
       t: raw.t,
@@ -215,6 +217,22 @@ export class BrushStroke {
       velocity: 0.3,
       direction: 0,
     };
+    this.redraw(shape, template);
+    return shape;
+  }
+
+  /**
+   * Replaces whatever the stroke holds with the outline of `shape`, drawn
+   * with the brush at an even, firm pressure. Used by the shape tool.
+   */
+  drawShape(shape: Shape): boolean {
+    const first = this.path[0];
+    if (!first) return false;
+    this.redraw(shape, { ...first, pressure: 0.7, velocity: 0.3, direction: 0 });
+    return true;
+  }
+
+  private redraw(shape: Shape, template: StrokeSample): void {
     this.renderer.cancelStroke();
     this.begin();
     const step = Math.max(1, Math.min(4, this.settings.size * 0.2));
@@ -224,7 +242,6 @@ export class BrushStroke {
     this.renderer.addStamps(stamps);
     this.renderer.setPreviewStamps([]);
     this.frozen = true;
-    return shape;
   }
 
   /** Finishes the stroke and returns the tiles it changed. */

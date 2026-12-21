@@ -14,6 +14,7 @@ export default defineConfig({
     baseURL: 'http://localhost:4173/',
     viewport: { width: 800, height: 900 },
     hasTouch: true,
+    screenshot: 'only-on-failure',
     deviceScaleFactor: 1,
     channel: process.env.E2E_CHANNEL || 'chromium',
     launchOptions: {

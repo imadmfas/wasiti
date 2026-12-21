@@ -82,3 +82,39 @@ describe('viewport', () => {
     expect(rotationDegrees({ ...view, rotation: -Math.PI * 2 })).toBe(0);
   });
 });
+
+describe('mirrored view', () => {
+  it('maps there and back, and a second flip restores the view', async () => {
+    const { flipView, docToScreen, screenToDoc } = await import('../src/core/view/viewport');
+    const v = { tx: 120, ty: 40, scale: 0.5, rotation: 0.6 };
+    const f = flipView(v, 800);
+    expect(f.flipped).toBe(true);
+    // Every point lands where a mirror at x = 400 would put it.
+    for (const [x, y] of [[0, 0], [300, 50], [1000, 700]] as const) {
+      const a = docToScreen(v, x, y);
+      const b = docToScreen(f, x, y);
+      expect(b.x).toBeCloseTo(800 - a.x, 6);
+      expect(b.y).toBeCloseTo(a.y, 6);
+      const back = screenToDoc(f, b.x, b.y);
+      expect(back.x).toBeCloseTo(x, 6);
+      expect(back.y).toBeCloseTo(y, 6);
+    }
+    const again = flipView(f, 800);
+    expect(again.flipped).toBeUndefined();
+    expect(again.tx).toBeCloseTo(v.tx, 9);
+    expect(again.rotation).toBeCloseTo(v.rotation, 9);
+  });
+
+  it('pinch keeps the point under the fingers in a mirrored view', async () => {
+    const { flipView, applyPinch, screenToDoc } = await import('../src/core/view/viewport');
+    const f = flipView({ tx: 100, ty: 60, scale: 1, rotation: 0.3 }, 800);
+    const a = { x: 300, y: 300 };
+    const b = { x: 500, y: 300 };
+    const under = screenToDoc(f, 400, 300);
+    const next = applyPinch(f, a, b, { x: 250, y: 320 }, { x: 590, y: 380 });
+    expect(next.flipped).toBe(true);
+    const now = screenToDoc(next, 420, 350);
+    expect(now.x).toBeCloseTo(under.x, 6);
+    expect(now.y).toBeCloseTo(under.y, 6);
+  });
+});

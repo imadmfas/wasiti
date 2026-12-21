@@ -5,7 +5,7 @@ import type { GradientKind } from '../../core/fill/gradient';
 import type { CombineMode } from '../../core/selection/mask';
 import { flipQuad, rectQuad } from '../../core/transform/homography';
 import { num, t, type MessageKey } from '../../i18n';
-import { settings, updateSettings, type SelectShape } from '../../storage/settings';
+import { settings, updateSettings, type SelectShape, type ShapeKind } from '../../storage/settings';
 import { Icon } from '../components/icon';
 
 /** Folded options leave the paper free on small screens; the choice lasts for the session. */
@@ -118,6 +118,34 @@ export function ToolOptions({ state, painter, onToast, onBlocked, onLift }: Prop
     return (
       <Strip label="tool.fill">
         <FloodOptions withGap />
+      </Strip>
+    );
+  }
+  if (s.tool === 'shape') {
+    return (
+      <Strip label="tool.shape">
+        <Segmented<ShapeKind>
+          label="shapeTool.kind"
+          value={s.shapeKind}
+          options={[
+            { value: 'line', label: 'shapeTool.line' },
+            { value: 'rect', label: 'shapeTool.rect' },
+            { value: 'ellipse', label: 'shapeTool.ellipse' },
+          ]}
+          onChange={(shapeKind) => updateSettings({ shapeKind })}
+        />
+        {s.shapeKind !== 'line' && (
+          <Segmented<'outline' | 'filled'>
+            label="shapeTool.look"
+            value={s.shapeFilled ? 'filled' : 'outline'}
+            options={[
+              { value: 'outline', label: 'shapeTool.outline' },
+              { value: 'filled', label: 'shapeTool.filled' },
+            ]}
+            onChange={(look) => updateSettings({ shapeFilled: look === 'filled' })}
+          />
+        )}
+        <p class="hint">{t('shapeTool.hint')}</p>
       </Strip>
     );
   }

@@ -18,7 +18,8 @@ export const LINEAR_PRESSURE: readonly CurvePoint[] = [
 ];
 
 /** Every tool of the bottom bar: the three brush tools plus fill, gradient and selection. */
-export type AppTool = ToolMode | 'fill' | 'gradient' | 'select' | 'text' | 'move';
+export type AppTool = ToolMode | 'fill' | 'gradient' | 'select' | 'text' | 'move' | 'shape';
+export type ShapeKind = 'line' | 'rect' | 'ellipse';
 export type GuideKind = 'none' | 'ruler' | 'grid' | 'perspective';
 export type TextAlign = 'right' | 'center' | 'left';
 export type SelectShape = 'rect' | 'ellipse' | 'lasso' | 'wand';
@@ -81,6 +82,9 @@ export interface Settings {
   gradientKind: GradientKind;
   /** The gradient ends in transparency (true) or in the previously used colour. */
   gradientToTransparent: boolean;
+  /** Shape tool: what a drag draws, and whether closed shapes are filled or outlined with the brush. */
+  shapeKind: ShapeKind;
+  shapeFilled: boolean;
   selectShape: SelectShape;
   selectMode: CombineMode;
   /** Feather radius offered in the selection options, document pixels. */
@@ -149,6 +153,8 @@ export const DEFAULT_SETTINGS: Settings = {
   fillAllLayers: true,
   gradientKind: 'linear',
   gradientToTransparent: true,
+  shapeKind: 'rect',
+  shapeFilled: false,
   selectShape: 'rect',
   selectMode: 'replace',
   featherRadius: 12,

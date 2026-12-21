@@ -18,6 +18,7 @@ import { TILE_SIZE } from '../../core/tiles/tile-grid';
 import {
   docToScreen,
   fitView,
+  flipView,
   rotationDegrees,
   screenToDoc,
   type Point,
@@ -81,6 +82,7 @@ const TOOLS: ReadonlyArray<{ mode: AppTool; icon: IconName; label: MessageKey }>
   { mode: 'smudge', icon: 'smudge', label: 'tool.smudge' },
   { mode: 'fill', icon: 'bucket', label: 'tool.fill' },
   { mode: 'gradient', icon: 'gradient', label: 'tool.gradient' },
+  { mode: 'shape', icon: 'shape', label: 'tool.shape' },
   { mode: 'select', icon: 'select', label: 'tool.select' },
   { mode: 'text', icon: 'text', label: 'tool.text' },
 ];
@@ -169,6 +171,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
   const stateRef = useRef<PainterState | null>(null);
   const supportsDistortRef = useRef(true);
 
+  const flipRef = useRef<() => void>(() => undefined);
   const [rendererKind, setRendererKind] = useState<'webgl2' | 'canvas2d'>('webgl2');
   const [perf, setPerf] = useState<{ fps: number; worst: number } | null>(null);
   const [view, setViewState] = useState<ViewTransform>(viewRef.current);
@@ -309,6 +312,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       dirtyRef.current = true;
       setViewState(v);
     };
+    flipRef.current = () => setView(flipView(viewRef.current, host.clientWidth));
     const fit = (): void => {
       // Leave room for the bars and the side sliders unless the interface is hidden.
       const slider = settings.value.leftHanded ? 'right' : 'left';
@@ -370,13 +374,31 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       dirtyRef.current = true;
     };
 
-    const startBrush = (sample: RawSample, tool: ToolMode): void => {
-      const target = painter.strokeTarget();
-      if (!target.ok) return reportBlock(target);
+    /**
+     * Runs `then` once the pointer has rested for `ms`. A timer that fires
+     * late means the app itself was stalled, with motion possibly still
+     * waiting to be handled, so that proves nothing and the wait starts over.
+     * Returns a handle for `clearTimeout`; a restarted wait keeps it valid.
+     */
+    const afterRest = (ms: number, then: () => void): number => {
+      const armed = performance.now();
+      const id = window.setTimeout(() => {
+        if (performance.now() - armed <= ms + 120) return then();
+        const again = afterRest(ms, then);
+        if (longPress === id) longPress = again;
+        if (shapeHold === id) shapeHold = again;
+      }, ms);
+      return id;
+    };
+
+    const newStroke = (
+      target: Extract<StrokeTarget, { ok: true }>,
+      sample: RawSample,
+      tool: ToolMode,
+      snap: ReturnType<typeof createSnapper> | null,
+    ): BrushStroke => {
       const cfg = settings.value;
-      const guide = cfg.guideSnap ? activeGuide(cfg) : null;
-      const snap = guide ? createSnapper(guide, toDoc(sample), SNAP_LOCK / viewRef.current.scale) : null;
-      const stroke = new BrushStroke(
+      return new BrushStroke(
         renderer,
         painter.grid,
         viewRef.current,
@@ -398,17 +420,49 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         painter.sampler(target.surface),
         sample,
       );
+    };
+
+    /** Shape tool: the dragged box becomes a line, rectangle or ellipse, outlined with the brush or filled. */
+    const drawShape = (a: Point, b: Point, press: RawSample): void => {
+      const cfg = settings.value;
+      const kind = cfg.shapeKind;
+      if (cfg.shapeFilled && kind !== 'line') {
+        const mask = (kind === 'rect' ? rectMask : ellipseMask)(docW, docH, a.x, a.y, b.x, b.y);
+        noteColorUse();
+        return reportBlock(painter.fillMask(mask, cfg.color, cfg.brushOpacity));
+      }
+      const target = painter.strokeTarget();
+      if (!target.ok) return reportBlock(target);
+      const shape: Shape =
+        kind === 'line'
+          ? { kind: 'line', a, b }
+          : kind === 'rect'
+            ? { kind: 'rectangle', points: [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }] }
+            : { kind: 'ellipse', cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, rx: Math.abs(b.x - a.x) / 2, ry: Math.abs(b.y - a.y) / 2, rotation: 0 };
+      const stroke = newStroke(target, press, 'paint', null);
+      if (!stroke.drawShape(shape)) return stroke.cancel();
+      painter.commitStroke(target.surface, stroke.end());
+      noteColorUse();
+    };
+
+    const startBrush = (sample: RawSample, tool: ToolMode): void => {
+      const target = painter.strokeTarget();
+      if (!target.ok) return reportBlock(target);
+      const cfg = settings.value;
+      const guide = cfg.guideSnap ? activeGuide(cfg) : null;
+      const snap = guide ? createSnapper(guide, toDoc(sample), SNAP_LOCK / viewRef.current.scale) : null;
+      const stroke = newStroke(target, sample, tool, snap);
       // A guide already makes the stroke regular, and smudging has no outline to tidy.
       const smart = cfg.smartShapes && !snap && tool !== 'smudge';
       action = { kind: 'stroke', stroke, surface: target.surface, smart };
       // Holding the pointer still turns the press into a colour pick.
-      longPress = window.setTimeout(() => {
+      longPress = afterRest(LONG_PRESS_MS, () => {
         if (action?.kind !== 'stroke' || moved) return;
         action.stroke.cancel();
         action = { kind: 'pick' };
         updatePicker(lastSample ?? sample);
         dirtyRef.current = true;
-      }, LONG_PRESS_MS);
+      });
     };
 
     /** Called when the pointer has rested at the end of a stroke: tidy it into a shape. */
@@ -458,6 +512,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
 
     const shapeFor = (tool: Exclude<AppTool, ToolMode>, a: Point, b: Point, previous: DragShape | null): DragShape | null => {
       if (tool === 'gradient') return { kind: 'line', a, b };
+      if (tool === 'shape') return { kind: settings.value.shapeKind, a, b };
       if (tool !== 'select') return null;
       const shape = settings.value.selectShape;
       if (shape === 'rect' || shape === 'ellipse') return { kind: shape, a, b };
@@ -482,6 +537,11 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
       if (tool === 'text') {
         if (at.x < 0 || at.y < 0 || at.x >= docW || at.y >= docH) return showToast('toast.textOutside');
         setTextAt(at);
+        return;
+      }
+      if (tool === 'shape') {
+        if (!moved || !shape || shape.kind === 'lasso' || !pressStart) return;
+        drawShape(shape.a, shape.b, pressStart);
         return;
       }
       if (tool === 'gradient') {
@@ -549,11 +609,7 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
             if (action.smart && moved && (!rest || Math.hypot(last.x - rest.x, last.y - rest.y) > REST_SLOP)) {
               rest = last;
               window.clearTimeout(shapeHold);
-              // Two steps: if the app was merely busy, the motion still waiting in
-              // the queue arrives before the second timer and calls the hold off.
-              shapeHold = window.setTimeout(() => {
-                shapeHold = window.setTimeout(holdForShape, 60);
-              }, SHAPE_HOLD_MS - 60);
+              shapeHold = afterRest(SHAPE_HOLD_MS, holdForShape);
             }
           } else if (action.kind === 'pick') {
             updatePicker(last);
@@ -698,12 +754,14 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
         else if (e.key === 'Escape') painter?.cancelTransform();
         return;
       }
-      const tools: Record<string, AppTool> = { b: 'paint', e: 'erase', s: 'smudge', g: 'fill', m: 'select', t: 'text', v: 'move' };
+      const tools: Record<string, AppTool> = { b: 'paint', e: 'erase', s: 'smudge', g: 'fill', m: 'select', t: 'text', v: 'move', u: 'shape' };
       if (e.key === 'Tab') {
         e.preventDefault();
         setHidden(!uiHiddenRef.current);
       } else if (key === '0') {
         fitRef.current();
+      } else if (key === 'h') {
+        flipRef.current();
       } else if (tools[key]) {
         updateSettings({ tool: tools[key] });
       } else if (key === '[' || key === ']') {
@@ -971,9 +1029,9 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
             <span
               class="view-status ltr"
               role="status"
-              aria-label={t('bar.viewStatus', { zoom: Math.round(view.scale * 100), angle: rotationDegrees(view) })}
+              aria-label={t(view.flipped ? 'bar.viewStatusFlipped' : 'bar.viewStatus', { zoom: Math.round(view.scale * 100), angle: rotationDegrees(view) })}
             >
-              {t('bar.viewShort', { zoom: Math.round(view.scale * 100), angle: rotationDegrees(view) })}
+              {t(view.flipped ? 'bar.viewShortFlipped' : 'bar.viewShort', { zoom: Math.round(view.scale * 100), angle: rotationDegrees(view) })}
             </span>
             {barButton('fit', 'bar.fitView', () => fitRef.current())}
             <button
@@ -1210,7 +1268,9 @@ function CanvasView({ meta, loaded }: { meta: ArtMeta; loaded: LoadedArt | null 
           onCancel={() => setPanel(null)}
         />
       )}
-      {panel === 'assist' && <AssistPanel docWidth={docW} docHeight={docH} onClose={() => setPanel(null)} />}
+      {panel === 'assist' && (
+        <AssistPanel docWidth={docW} docHeight={docH} flipped={view.flipped === true} onFlip={() => flipRef.current()} onClose={() => setPanel(null)} />
+      )}
       {textAt && <TextDialog onConfirm={(text) => void placeText(text)} onCancel={() => setTextAt(null)} />}
       {panel === 'clear' && (
         <ConfirmDialog

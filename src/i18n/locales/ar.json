@@ -635,5 +635,19 @@
   "adjust.blur": "التمويه",
   "adjust.value": "{value}",
   "adjust.degrees": "{value}°",
-  "adjust.reset": "تصفير"
+  "adjust.reset": "تصفير",
+  "tool.shape": "الأشكال",
+  "shapeTool.kind": "الشكل",
+  "shapeTool.line": "خط",
+  "shapeTool.rect": "مستطيل",
+  "shapeTool.ellipse": "بيضاوي",
+  "shapeTool.look": "المظهر",
+  "shapeTool.outline": "حدّ بالفرشاة",
+  "shapeTool.filled": "ممتلئ",
+  "shapeTool.hint": "اسحب على اللوحة من زاوية الشكل إلى الزاوية المقابلة. الحدّ يُرسم بالفرشاة الحالية وحجمها ولونها.",
+  "assist.section.view": "العرض",
+  "assist.flip": "قلب العرض كالمرآة",
+  "assist.flip.hint": "يعرض اللوحة معكوسة يمينًا ويسارًا لكشف أخطاء النِّسَب. الرسم نفسه لا يتغير، وزر ملاءمة العرض يعيد العرض الأصلي.",
+  "bar.viewShortFlipped": "{zoom}% · {angle}° · ⇄",
+  "bar.viewStatusFlipped": "التكبير {zoom}% · الدوران {angle}° · العرض معكوس"
 }

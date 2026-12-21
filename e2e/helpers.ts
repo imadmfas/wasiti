@@ -31,6 +31,11 @@ export async function openStudio(page: Page, query: string): Promise<Studio> {
   await page.click('.sheet >> text="إنشاء"');
   await page.waitForSelector('.toolbar');
   await page.waitForTimeout(1200);
+  // Smart shapes off: they tidy a stroke whose pointer rests, and on software
+  // rendering a slow event looks exactly like a resting pointer.
+  await page.click('button[aria-label="مساعدات الرسم"]');
+  await page.click('.sheet [role=switch][aria-label="الأشكال الذكية"]');
+  await page.click('.sheet button[aria-label="إغلاق"]');
   await page.evaluate(() => {
     const seen: string[] = [];
     (window as unknown as { __cancels: string[] }).__cancels = seen;
@@ -94,8 +99,12 @@ export async function openStudio(page: Page, query: string): Promise<Studio> {
 export const isDark = ([r, g, b]: [number, number, number]): boolean => r + g + b < 200;
 export const isPaper = ([r, g, b]: [number, number, number]): boolean => r + g + b > 740;
 
-/** A straight run of points from `a` to `b`. */
-export function line(a: Point, b: Point, steps = 40): Point[] {
+/**
+ * A straight run of points from `a` to `b`. Steps are kept coarse on purpose:
+ * software rendering makes each event slow, and a pointer creeping a few
+ * pixels per half second is, rightly, taken by the app as resting.
+ */
+export function line(a: Point, b: Point, steps = 10): Point[] {
   return Array.from({ length: steps + 1 }, (_, i) => [a[0] + ((b[0] - a[0]) * i) / steps, a[1] + ((b[1] - a[1]) * i) / steps] as Point);
 }
 

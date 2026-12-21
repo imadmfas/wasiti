@@ -39,13 +39,13 @@ for (const renderer of RENDERERS) {
       // One gesture: press the element and carry it away.
       const a: Point = [380, 400];
       const b: Point = [500, 640];
-      await studio.drag(line(a, b, 60));
+      await studio.drag(line(a, b, 16));
       expect(isDark(await studio.pixel(b))).toBe(true);
       expect(isPaper(await studio.pixel(a))).toBe(true);
 
       // A second drag starts on the frame around the held element.
       const c: Point = [380, 460];
-      await studio.drag(line(b, c, 60));
+      await studio.drag(line(b, c, 16));
       expect(isDark(await studio.pixel(c))).toBe(true);
       expect(isPaper(await studio.pixel(b))).toBe(true);
 
@@ -62,7 +62,7 @@ for (const renderer of RENDERERS) {
       }
       const from: Point = [handle.x + handle.width / 2, handle.y + handle.height / 2];
       const up = c[1] - from[1];
-      await studio.drag(line(from, [c[0] + up, c[1]], 40));
+      await studio.drag(line(from, [c[0] + up, c[1]], 12));
       expect(isPaper(await studio.pixel([c[0] - 60, c[1]]))).toBe(true);
       expect(isDark(await studio.pixel([c[0], c[1] - 60]))).toBe(true);
 
@@ -78,7 +78,7 @@ for (const renderer of RENDERERS) {
       const end = page.locator('.overlay g[aria-label="طرف المسطرة"]').first();
       const box = (await end.boundingBox())!;
       const from: Point = [box.x + box.width / 2, box.y + box.height / 2];
-      await studio.drag(line(from, [from[0] + 90, from[1] + 120], 30));
+      await studio.drag(line(from, [from[0] + 90, from[1] + 120], 10));
       const moved = (await end.boundingBox())!;
       expect(Math.abs(moved.x - box.x - 90)).toBeLessThan(6);
       expect(Math.abs(moved.y - box.y - 120)).toBeLessThan(6);

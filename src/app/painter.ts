@@ -1109,6 +1109,29 @@ export class Painter {
     return target;
   }
 
+  /** Paints a flat colour through a mask (0..255 per document pixel), as one undo step. */
+  fillMask(mask: Uint8Array, color: Rgb, opacity: number): StrokeTarget {
+    const target = this.strokeTarget();
+    if (!target.ok) return target;
+    const { width, height } = this.grid;
+    const box = maskBounds(mask, width, height);
+    if (!box) return target;
+    const pixels = new Uint8Array(width * height * 4);
+    for (let y = box.y; y < box.y + box.h; y++) {
+      for (let x = box.x; x < box.x + box.w; x++) {
+        const m = mask[y * width + x]!;
+        if (m === 0) continue;
+        const i = (y * width + x) * 4;
+        pixels[i] = Math.round(color[0] * m);
+        pixels[i + 1] = Math.round(color[1] * m);
+        pixels[i + 2] = Math.round(color[2] * m);
+        pixels[i + 3] = m;
+      }
+    }
+    this.stamp(this.flatStyle(target, 'paint', opacity), pixels, box);
+    return target;
+  }
+
   /** Erases what is inside the selection on the target. */
   eraseSelection(): StrokeTarget {
     const target = this.strokeTarget();

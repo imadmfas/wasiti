@@ -70,11 +70,14 @@ const SYMMETRIES: ReadonlyArray<{ value: SymmetryMode; label: MessageKey }> = [
 interface Props {
   docWidth: number;
   docHeight: number;
+  /** Whether the canvas is currently shown mirrored. */
+  flipped: boolean;
+  onFlip: () => void;
   onClose: () => void;
 }
 
 /** Smart shapes, drawing guides and symmetry. */
-export function AssistPanel({ docWidth, docHeight, onClose }: Props): JSX.Element {
+export function AssistPanel({ docWidth, docHeight, flipped, onFlip, onClose }: Props): JSX.Element {
   const s = settings.value;
   /** Default positions scaled to this paper, so the handles are always within reach. */
   const resetGuide = (): void => {
@@ -100,6 +103,13 @@ export function AssistPanel({ docWidth, docHeight, onClose }: Props): JSX.Elemen
         <div class="sheet-body">
           <h3 class="section-title">{t('assist.section.shapes')}</h3>
           <Toggle setting="smartShapes" label="assist.smartShapes" hint="assist.smartShapes.hint" />
+
+          <h3 class="section-title">{t('assist.section.view')}</h3>
+          <div class="row">
+            <span class="row-label">{t('assist.flip')}</span>
+            <button class="switch" role="switch" aria-checked={flipped} aria-label={t('assist.flip')} onClick={onFlip} />
+          </div>
+          <p class="hint">{t('assist.flip.hint')}</p>
 
           <h3 class="section-title">{t('assist.section.guide')}</h3>
           <Choice label="assist.section.guide" value={s.guide} options={GUIDES} onChange={(guide) => updateSettings({ guide })} />

@@ -1684,3 +1684,14 @@ button {
   color: var(--text-dim);
   font-size: 13px;
 }
+
+/* Eight tools on the narrowest phones: slightly narrower buttons keep them inside the bar, full height. */
+@media (max-width: 380px) {
+  .toolbar-group {
+    gap: 0;
+  }
+  .toolbar .toolbar-group .icon-btn {
+    width: 41px;
+    min-width: 0;
+  }
+}

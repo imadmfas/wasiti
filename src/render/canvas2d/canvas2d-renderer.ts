@@ -505,7 +505,8 @@ export class Canvas2DRenderer implements Renderer {
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     const c = Math.cos(view.rotation) * view.scale * this.dpr;
     const s = Math.sin(view.rotation) * view.scale * this.dpr;
-    ctx.setTransform(c, s, -s, c, view.tx * this.dpr, view.ty * this.dpr);
+    const m = view.flipped ? -1 : 1;
+    ctx.setTransform(c * m, s * m, -s, c, view.tx * this.dpr, view.ty * this.dpr);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, this.docWidth, this.docHeight);
     ctx.drawImage(this.picture.canvas, 0, 0);

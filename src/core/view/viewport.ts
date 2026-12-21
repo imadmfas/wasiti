@@ -2,7 +2,8 @@ import { clamp } from '../math/curve';
 
 /**
  * Maps document pixels to CSS pixels on screen:
- * screen = translate + rotate(rotation) * scale * doc
+ * screen = translate + rotate(rotation) * scale * mirror * doc
+ * where `mirror` negates x when the view is flipped.
  */
 export interface ViewTransform {
   tx: number;
@@ -10,6 +11,8 @@ export interface ViewTransform {
   scale: number;
   /** Radians, clockwise on screen (Y points down). */
   rotation: number;
+  /** The picture is shown mirrored left to right. The document itself is untouched. */
+  flipped?: boolean;
 }
 
 export interface Point {
@@ -23,6 +26,7 @@ export const MAX_SCALE = 64;
 export function docToScreen(v: ViewTransform, x: number, y: number): Point {
   const c = Math.cos(v.rotation);
   const s = Math.sin(v.rotation);
+  if (v.flipped) x = -x;
   return { x: v.tx + (c * x - s * y) * v.scale, y: v.ty + (s * x + c * y) * v.scale };
 }
 
@@ -31,18 +35,21 @@ export function screenToDoc(v: ViewTransform, x: number, y: number): Point {
   const s = Math.sin(v.rotation);
   const dx = (x - v.tx) / v.scale;
   const dy = (y - v.ty) / v.scale;
-  return { x: c * dx + s * dy, y: -s * dx + c * dy };
+  const along = c * dx + s * dy;
+  return { x: v.flipped ? -along : along, y: -s * dx + c * dy };
 }
 
 /** Returns a view with the given scale/rotation that keeps `doc` under `screen`. */
-function anchored(scale: number, rotation: number, doc: Point, screen: Point): ViewTransform {
+function anchored(scale: number, rotation: number, doc: Point, screen: Point, flipped: boolean | undefined): ViewTransform {
   const c = Math.cos(rotation);
   const s = Math.sin(rotation);
+  const x = flipped ? -doc.x : doc.x;
   return {
     scale,
     rotation,
-    tx: screen.x - (c * doc.x - s * doc.y) * scale,
-    ty: screen.y - (s * doc.x + c * doc.y) * scale,
+    tx: screen.x - (c * x - s * doc.y) * scale,
+    ty: screen.y - (s * x + c * doc.y) * scale,
+    ...(flipped ? { flipped: true } : {}),
   };
 }
 
@@ -63,7 +70,7 @@ export function applyPinch(v: ViewTransform, prevA: Point, prevB: Point, curA: P
   if (dAngle > Math.PI) dAngle -= Math.PI * 2;
   if (dAngle < -Math.PI) dAngle += Math.PI * 2;
   const doc = screenToDoc(v, prevMid.x, prevMid.y);
-  return anchored(clamp(v.scale * factor, MIN_SCALE, MAX_SCALE), v.rotation + dAngle, doc, curMid);
+  return anchored(clamp(v.scale * factor, MIN_SCALE, MAX_SCALE), v.rotation + dAngle, doc, curMid, v.flipped);
 }
 
 export function panBy(v: ViewTransform, dx: number, dy: number): ViewTransform {
@@ -72,12 +79,22 @@ export function panBy(v: ViewTransform, dx: number, dy: number): ViewTransform {
 
 export function zoomAt(v: ViewTransform, screen: Point, factor: number): ViewTransform {
   const doc = screenToDoc(v, screen.x, screen.y);
-  return anchored(clamp(v.scale * factor, MIN_SCALE, MAX_SCALE), v.rotation, doc, screen);
+  return anchored(clamp(v.scale * factor, MIN_SCALE, MAX_SCALE), v.rotation, doc, screen, v.flipped);
 }
 
 export function rotateAt(v: ViewTransform, screen: Point, dAngle: number): ViewTransform {
   const doc = screenToDoc(v, screen.x, screen.y);
-  return anchored(v.scale, v.rotation + dAngle, doc, screen);
+  return anchored(v.scale, v.rotation + dAngle, doc, screen, v.flipped);
+}
+
+/**
+ * The same view seen in a mirror standing at the middle of a viewport
+ * `viewWidth` CSS pixels wide: what was on the left is now on the right.
+ */
+export function flipView(v: ViewTransform, viewWidth: number): ViewTransform {
+  const next: ViewTransform = { scale: v.scale, rotation: -v.rotation, tx: viewWidth - v.tx, ty: v.ty };
+  if (!v.flipped) next.flipped = true;
+  return next;
 }
 
 export interface Insets {

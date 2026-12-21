@@ -119,12 +119,14 @@ uniform vec2 u_docSize;
 uniform vec2 u_viewSize;     // CSS px
 uniform vec2 u_translate;    // CSS px
 uniform vec2 u_rotScale;     // (cos, sin) * scale
+uniform float u_mirror;      // -1 when the view is flipped left to right, else 1
 out vec2 v_uv;
 void main() {
   v_uv = a_corner * 0.5 + 0.5;
   vec2 doc = v_uv * u_docSize;
-  vec2 screen = u_translate + vec2(u_rotScale.x * doc.x - u_rotScale.y * doc.y,
-                                   u_rotScale.y * doc.x + u_rotScale.x * doc.y);
+  float mx = doc.x * u_mirror;
+  vec2 screen = u_translate + vec2(u_rotScale.x * mx - u_rotScale.y * doc.y,
+                                   u_rotScale.y * mx + u_rotScale.x * doc.y);
   gl_Position = vec4(screen.x / u_viewSize.x * 2.0 - 1.0, 1.0 - screen.y / u_viewSize.y * 2.0, 0.0, 1.0);
 }`;
 
